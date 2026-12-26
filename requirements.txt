@@ -1,0 +1,27 @@
+# Install torch first, from the CUDA index (see README):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+kokoro>=0.9.4
+soundfile
+faster-whisper
+sounddevice
+httpx
+PySide6
+psutil
+pytest
+livekit
+espeakng-loader
+phonemizer-fork
+sherpa-onnx
+sentencepiece
+av
+pillow
+pycaw; sys_platform == 'win32'
+uiautomation; sys_platform == 'win32'
+winrt-runtime; sys_platform == 'win32'
+winrt-Windows.Foundation; sys_platform == 'win32'
+winrt-Windows.Foundation.Collections; sys_platform == 'win32'
+winrt-Windows.Globalization; sys_platform == 'win32'
+winrt-Windows.Graphics.Imaging; sys_platform == 'win32'
+winrt-Windows.Media.Control; sys_platform == 'win32'
+winrt-Windows.Media.Ocr; sys_platform == 'win32'
+winrt-Windows.Storage.Streams; sys_platform == 'win32'
