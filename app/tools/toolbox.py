@@ -6,10 +6,13 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from app.configuration.settings import Settings
+from app.llm.ollama import Stopped
 from app.memory.memory import Memory
 from app.memory.store import Store
+from app.security.outside import asked_for, shown
 from app.security.permissions import PermissionGate
 from app.tools import system
 from app.tools.apps import Apps
@@ -17,10 +20,11 @@ from app.tools.base import Tool, ToolError
 from app.tools.briefs import Researcher
 from app.tools.checker import Checker
 from app.tools.coder import Coder
+from app.tools.favourites import Favourites
 from app.tools.files import KNOWN, Files
 from app.tools.media import Media
 from app.tools.modes import Modes
-from app.tools.music import Music
+from app.tools.music import Music, is_any
 from app.tools.reminders import Reminders
 from app.tools.research import research_topic
 from app.tools.screen import KEYS, Screen
@@ -51,6 +55,13 @@ _HINTS = [(re.compile(words, re.I), names) for words, names in (
 )]
 
 
+# What LUK may do without a word to the user even after it has read text of others: it only looks, plays or searches
+_FREE = {"search_web", "search_in_browser", "find_file", "get_system_stats", "get_gpu_stats", "get_running_processes", "get_time", "change_volume", "play_music", "play_online",
+         "control_media", "stop_music", "look_at_screen", "scroll", "check_this", "list_reminders", "list_tasks", "list_modes", "recall", "recall_talks", "briefing", "get_weather",
+         "tell_research", "research_and_brief", "research_topic", "cancel_research", "click"}  # click has its own question for anything that matters
+OUTSIDE = {"look_at_screen", "check_this", "tell_research", "find_file", "get_running_processes"}  # their answers hold text of others
+
+
 def _text(description: str, **extra) -> dict:
     return {"type": "string", "description": description, **extra}
 
@@ -58,26 +69,35 @@ def _text(description: str, **extra) -> dict:
 class Toolbox:
     def __init__(self, settings: Settings, speaker, llm=None):
         """llm gives screen reading and programming their answers. Without it they fail politely."""
-        self.gate = PermissionGate()
+        self.settings, self.gate = settings, PermissionGate()
         self.announce: Callable[[Callable[[], str]], None] = lambda line: None  # the engine puts its own here
+        self.outside = False  # the line that is announced now holds text of others
         self.busy = False  # a background tool is using Qwen
+        self._doing: tuple[str, str] | None = None  # that tool, and what it was asked for
         self._llm = llm
         self.then = ""  # what the engine does after the reply: "offline" or "restart"
         self.memory, self.modes = Memory(), Modes(self)
         self._job = Store("job", "")  # the program being written, so that it is not forgotten if LUK stops
+        self._entrance: dict = {}  # the entrance song of the moment
+        self._last_song = Store("last_song", "")
         self.reminders = Reminders(lambda line: self.announce(line))
         self.apps, self.files = Apps(), Files(settings.search_folders)
         self.web = Web(self.apps.browsers, settings.search_url)
         self.music = Music(speaker, self.files, settings.greeting_song)
         self.screen = Screen(llm.ask if llm else None)
         self.media = Media(self.apps, self.screen)
+        self.favourites = Favourites(lambda: settings.favourites)
         self.coder = Coder(llm.write if llm else None, settings.programs_folder)
         self.checker = Checker(self.screen, self.files, llm.ask if llm else None, llm.write if llm else None)
         self.research = Researcher(llm.think if llm else None, settings.research_folder, contact=settings.research_contact)
         self.weather = Weather()
         self.workshop = Workshop(self.screen, self._trouble)
+        self.desk = None  # Mark, if this PC has one
         self.teach_voice: Callable[[], str] = lambda: ""  # the engine puts its own here
+        self.learn_claps: Callable[[], str] = lambda: ""
+        self.never_again: Callable[[], str] = lambda: ""
         self.listen_to: Callable[[str], str] = lambda who: ""
+        self._answer_in = "Answer in English."
         self._briefed = ""  # the last brief, to hear it again
         browsers = [*self.apps.browsers, "youtube"]
         self.tools = {t.name: t for t in (
@@ -85,6 +105,7 @@ class Toolbox:
                  {"application_name": _text("Name of the application")}, self.apps.confirm, step=True),
             Tool("open_website", "Open a website in the browser.", self.web.open_website,
                  {"url": _text("Site name or address, such as youtube.com")}, step=True),
+            Tool("open_favourite", "Open one of the user's own shortcuts, such as a series they watch.", self.favourites.open, {"name": _text("Its name")}, quiet=True),
             Tool("search_web", "Search the web for information in the default browser.", self.web.search_web,
                  {"query": _text("What to search for")}),
             Tool("search_in_browser", "Search the web in a browser that the user named, or search YouTube.",
@@ -99,9 +120,9 @@ class Toolbox:
             Tool("get_time", "Read the current time and date.", system.get_time),
             Tool("change_volume", "Change the system volume.", system.change_volume,
                  {"level": _text("0 to 100, or up, down, mute, unmute")}),
-            Tool("play_music", "Play a music file from this computer.", self.music.play, {"path": _text("Song name, or 'my song'")}),
+            Tool("play_music", "Play a music file from this computer.", self._play_music, {"path": _text("Song name, or 'my song'")}),
             Tool("play_online", "Play a song, artist or video from YouTube or Spotify.", self.media.play_online,
-                 {"song": _text("Song and artist, or what to play"), "service": _text("Use youtube unless the user says spotify", enum=["youtube", "spotify"])},
+                 {"song": _text("Song and artist, or what to play, exactly as the user said it"), "service": _text(f"Use {self.media.usual} unless the user names the other one or wants a video", enum=["youtube", "spotify"])},
                  quiet=True),
             Tool("control_media", "Pause, resume or skip what is playing.", self._control_media,
                  {"action": _text("What to do", enum=["pause", "play", "next", "previous"])}, quiet=True),
@@ -116,12 +137,16 @@ class Toolbox:
             Tool("press_key", "Press a key or shortcut in the window in front.", self.screen.press_key,
                  {"key": _text("Which one", enum=list(KEYS))}, self.screen.confirm_key, step=True),
             Tool("scroll", "Scroll the window in front.", self.screen.scroll, {"direction": _text("Which way", enum=["up", "down"])}, step=True),
-            Tool("close_window", "Close a window or app.", self.screen.close_window, {"name": _text("Its name, or 'this'")}, step=True),
+            Tool("close_window", "Close a window or app.", self._close_window, {"name": _text("Its name, or 'this'")}, step=True),
             Tool("check_this", "Look at the error or the code on the user's screen, and explain what is wrong.", self._check_this, notice="Let me look."),
             Tool("write_program", "Write a new small program, script, game or web page and save it.", self.coder.write_program,
                  {"task": _text("What it should do, in full")}, notice="Right away, sir. It will take me a few minutes, and I'll tell you when it's done.", background=True),
             Tool("change_program", "Change the program that was written last.", self.coder.change_program,
                  {"change": _text("What to change")}, notice="Very well. I'll rework it and let you know.", background=True),
+            Tool("coworker", "Hand a real software project to Mark, which works on it like a colleague.", self._coworker, {"task": _text("The whole job in the user's words")}, self._coworker_question),
+            Tool("coworker_resume", "Bring Mark back to its last project.", lambda: self._at_desk().resume()),
+            Tool("coworker_open", "Open what Mark made in its last project.", lambda: self._at_desk().open_result(), quiet=True),
+            Tool("coworker_end", "Send Mark away and come back yourself.", self._coworker_end),
             Tool("run_program", "Run the program that was written last.", self.coder.run_program, confirm=self.coder.run_question),
             Tool("fix_program", "Repair the last program after an error.", self.coder.fix_program, notice="I'll see what went wrong, and let you know.", background=True),
             Tool("set_reminder", "Set a reminder or a timer.", self.reminders.add,
@@ -138,6 +163,8 @@ class Toolbox:
             Tool("forget", "Forget a remembered fact.", self.memory.forget, {"fact": _text("Which fact, or 'everything'")}, self.memory.forget_question),
             Tool("start_mode", "Start a mode that runs several commands.", self.modes.start, {"name": _text("Which one", enum=self.modes.names)}),
             Tool("save_mode", "Save a new mode.", self.modes.save, {"name": _text("Its name"), "steps": _text("The commands")}),
+            Tool("forget_mode", "Delete a mode or protocol.", self.modes.delete, {"name": _text("Which one")}, lambda name: f"Shall I delete the {name} protocol?" if name.lower().strip() in self.modes.names else None),
+            Tool("never_again", "Remember not to repeat what you did last.", lambda: self.never_again()),
             Tool("list_modes", "Tell which modes exist.", self.modes.tell),
             Tool("briefing", "Give a short status report: time, computer, reminders.", self._briefing),
             Tool("research_and_brief", "Research a topic in the background by reading sources, then tell the user a summary. Not for opening pages.",
@@ -151,13 +178,61 @@ class Toolbox:
             Tool("workshop", "Workshop mode watches the user's programs for errors.", lambda state: self.workshop.stop() if state == "off" else self.workshop.start(),
                  {"state": _text("On or off", enum=["on", "off"])}),
             Tool("learn_my_voice", "Learn to recognise the user's voice.", lambda: self.teach_voice()),
+            Tool("learn_my_claps", "Learn how the user's claps sound.", lambda: self.learn_claps()),
             Tool("listen_to", "Obey only the user's voice, or everyone.", lambda who: self.listen_to(who), {"who": _text("Whom", enum=["me", "everyone"])}),
             Tool("free_gpu", "Unload yourself from the graphics card, so a game has more memory.", self._free_gpu),
+            Tool("open_focus", "Open Focus.", lambda: self._leave("focus") or "Focus is ready."),
             Tool("go_offline", "Switch yourself off completely.", lambda: self._leave("offline")),
             Tool("restart_luk", "Restart yourself.", lambda: self._leave("restart")),
             Tool("run_approved_command", "Run one of the fixed system commands.", system.run_approved_command,
                  {"command": _text("Which command", enum=list(system.COMMANDS))}, system.confirm_command),
         )}
+
+    def play_song(self, stop=lambda: False) -> str:
+        """The next of the entrance songs, or the user's own song if there are none."""
+        songs = self.settings.entrance_songs
+        if not songs or not self.media.has_spotify():
+            self._entrance = {}
+            return self._play_own_song(stop)
+        now = self.media.position() if self._entrance else None
+        if now is not None and now < 20 and self.media.plays(self._entrance.get("title", "")):
+            return "Already playing."  # it has only just begun
+        last = self._last_song.value
+        at = next((i for i, song in enumerate(songs) if song["link"] == last), -1)
+        self._entrance = songs[(at + 1) % len(songs)]
+        self._last_song.set(self._entrance["link"])
+        try:
+            return self.media.play_track(self._entrance["link"], stop, self._entrance.get("title", ""))
+        except (ToolError, OSError) as error:
+            log.warning("Spotify: %s", error)
+            if not self.settings.greeting_song or stop():
+                return str(error)
+        # Closed, offline or slow: the file on this computer starts instead, and Spotify is kept from joining in late
+        self._entrance = {}
+        line = self.call("play_music", {"path": "song"})
+        threading.Thread(target=self.media.hush_spotify, name="hush", daemon=True).start()
+        return line
+
+    def speak_at(self) -> float:
+        """The second of the entrance song at which LUK may begin to speak, or 0."""
+        return float(self._entrance.get("speak_at") or 0)
+
+    def _play_own_song(self, stop=lambda: False) -> str:
+        """In the Spotify app if that is possible, or else from the file."""
+        if self.settings.spotify_song and self.media.has_spotify():
+            try:
+                return self.media.play_track(self.settings.spotify_song, stop)
+            except (ToolError, OSError) as error:
+                log.warning("Spotify: %s", error)
+                if not self.settings.greeting_song:
+                    return str(error)
+        return self.call("play_music", {"path": "song"})
+
+    def _play_music(self, path: str) -> str:
+        """'my song' is the one from Spotify, if there is one. play_song asks for the file itself with 'song'."""
+        if path != "song" and is_any(path) and self.settings.spotify_song and self.media.has_spotify():
+            return self._play_own_song()
+        return self.music.play(path)
 
     def _stop_music(self) -> str:
         """LUK's own song, or else the player in the browser."""
@@ -165,8 +240,19 @@ class Toolbox:
             return self.music.stop()
         return self.media.control("pause")
 
+    def _close_window(self, name: str) -> str:
+        """Windows may list the app in its own language, so its real name is the second try."""
+        try:
+            return self.screen.close_window(name)
+        except ToolError:
+            found = self.apps.find(name)
+            listed = next((app for app, app_id in self.apps._apps if found and app_id == found[1]), "")
+            if not listed or listed.lower() == name.lower():
+                raise
+            return self.screen.close_window(listed)
+
     def _control_media(self, action: str) -> str:
-        return self.music.stop() if action == "pause" and self.music.playing else self.media.control(action)
+        return self.music.stop() if action in ("pause", "toggle") and self.music.playing else self.media.control(action)
 
     def _briefing(self) -> str:
         from app.assistant.watch import briefing
@@ -195,12 +281,12 @@ class Toolbox:
     # Research
 
     def _research(self, topic: str) -> str:
-        return self.research.start(topic, "Answer in English.", lambda line: self.announce(line), self._brief_done)
+        return self.research.start(topic, self._answer_in, lambda line: self.announce(line), self._brief_done)
 
     def _brief_done(self, line: str) -> str:
         if not self.research.last or line.startswith(("I ", "I'", "Something")):  # it failed
             return line
-        self._briefed = line
+        self._briefed, self.outside = line, True
         return self.gate.ask(f"The research is done, sir.\n{line}\nShall I open the notes?", self._open_research)
 
     def _tell_research(self) -> str:
@@ -226,6 +312,7 @@ class Toolbox:
         def tell() -> str:
             if time.monotonic() > until or not self.workshop.on:
                 return ""
+            self.outside = True
             return self.gate.ask(f"{line} Shall I take a look?", lambda: self._check_this((title, text)))
 
         self.announce(tell)
@@ -240,6 +327,40 @@ class Toolbox:
             lines.append(f"I was still researching {topic} when I stopped. Ask me again if you still want it.")
         return lines
 
+    # Mark
+
+    def _at_desk(self):
+        if not self.desk or not self.desk.ready:
+            raise ToolError("The files of Mark are missing, sir.")
+        return self.desk
+
+    def _project(self, task: str) -> Path | None:
+        """A folder that already exists, if the user speaks of one: "in my project X"."""
+        m = re.search(r"\b(?:in|on|to|from) (?:my |the )?(?:project |folder )([\w -]{2,40}?)(?=[,.:;]|$| and | so | with )|\b(?:in|on|to) (?:my |the )?([\w -]{2,30}?) (?:project|folder)\b", task, re.I)
+        if not m:
+            return None
+        name = next(g for g in m.groups() if g)
+        folder = next((Path(e.path) for e in self.files.search(name) if e.folder), None)
+        if not folder:
+            raise ToolError(f"I found no project folder called {name}, sir. You can choose one in my window.")
+        return folder
+
+    def _coworker_question(self, task: str) -> str | None:
+        self._at_desk()
+        folder = None if self.desk.on else self._project(task)
+        return f"Shall Mark work in the folder {folder.name}, inside {folder.parent.name}?" if folder else None
+
+    def _coworker(self, task: str) -> str:
+        if self.busy:
+            return "I'm still working on the last one, sir."
+        return self._at_desk().start(task, None if self.desk.on else self._project(task))
+
+    def _coworker_end(self) -> str:
+        if not self.desk or not self.desk.on:
+            return "Mark is not at work, sir."
+        self.desk.finish()
+        return "I'm sending Mark away, sir. I'll be back in a moment."
+
     def _leave(self, then: str) -> str:
         self.then = then
         return ""  # the engine says goodbye in its own words
@@ -252,7 +373,7 @@ class Toolbox:
         """After the yes. Qwen needs up to a minute, so it goes on in the background."""
         if self.busy:
             return "I'm still working on the last one, sir."
-        self.busy = True
+        self.busy, self._doing = True, ("check_this", "the error on the screen")
         fix = Tool("fix_this", "", self.checker.fix_this)
         threading.Thread(target=self._run_later, args=(fix, {}), name="fix_this", daemon=True).start()
         return "Very well. I'll rework it and let you know."
@@ -270,8 +391,21 @@ class Toolbox:
         names = _USUAL.union(*(extra for words, extra in _HINTS if words.search(request)))
         return [t.schema() for t in self.tools.values() if t.name in names]
 
-    def call(self, name: str, arguments: dict) -> str:
-        """Run a tool, or ask first if it is risky. Returns what LUK says."""
+    def _unasked(self, tool: Tool, arguments: dict, said: str) -> str | None:
+        """The question for a step that the model wants, but that the user's own words do not contain."""
+        what = shown(" ".join(arguments.values()).replace("\n", " "))[:300]
+        if tool.name == "press_key":  # letters come in only by typing and pasting, and typing is looked at itself
+            fine = arguments.get("key", "").lower() not in ("paste", "cut", "save") or asked_for(what, said)
+        else:
+            fine = tool.name in _FREE or asked_for(what, said)
+        if fine:
+            return None
+        log.info("not in the user's words, so asking before %s", tool.name)
+        return f"I have read text from elsewhere, and this was not in your words, sir. {tool.name.replace('_', ' ').capitalize()}{': ' + what if what else ''}. Shall I?"
+
+    def call(self, name: str, arguments: dict, said: str | None = None) -> str:
+        """Run a tool, or ask first if it is risky. Returns what LUK says. said has the user's words if the model has read text of
+        others: whatever is not in them needs a yes."""
         tool = self.tools.get(name)
         if not tool:
             return "I have no tool for that."
@@ -282,6 +416,8 @@ class Toolbox:
             question = tool.confirm(**arguments)
         except ToolError as error:
             return str(error)
+        if said is not None and (unasked := self._unasked(tool, arguments, said)):
+            question = unasked
         if question:
             log.info("asking before %s", name)
             return self.gate.ask(question, lambda: self._run(tool, arguments))
@@ -290,16 +426,29 @@ class Toolbox:
                 return "I'm still working on the last one, sir."
             self.busy = True
             self._job.set(arguments.get("task", ""))
+            self._doing = tool.name, next(iter(arguments.values()), tool.name)
             threading.Thread(target=self._run_later, args=(tool, arguments), name=tool.name, daemon=True).start()
             return ""
         return self._run(tool, arguments)
+
+    def stop_work(self) -> tuple[str, str] | None:
+        """Stop the background tool. Returns (tool, what it was asked for)."""
+        doing, self._doing = self._doing, None
+        if doing and self._llm:
+            self._llm.stop_writing()
+            return doing
+        return None
 
     def _run_later(self, tool: Tool, arguments: dict) -> None:
         try:
             line = self._run(tool, arguments)
             self._job.set("")
+        except Stopped:
+            self._job.set("")  # the engine knows it as stopped work
+            log.info("%s was stopped", tool.name)
+            return
         finally:
-            self.busy = False
+            self.busy, self._doing = False, None
         self.announce(lambda: self._offer_to_run(line))
 
     def _offer_to_run(self, line: str) -> str:
@@ -314,6 +463,8 @@ class Toolbox:
             return tool.run(**arguments)
         except ToolError as error:
             return str(error)
+        except Stopped:
+            raise
         except Exception:
             log.exception("%s failed", tool.name)
             return "Something went wrong with that, sir."

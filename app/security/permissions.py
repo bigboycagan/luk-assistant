@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 _YES = re.compile(
     r"^(yes|yeah|yep|confirm|confirmed|go ahead|do it|sure|please do|proceed)( (sir|luke?|please|do it|go ahead|confirm|open it))*$")
+
+
 _NO = re.compile(r"\b(no|nope|don't|do not|cancel|stop|never ?mind|wait)\b")
 
 

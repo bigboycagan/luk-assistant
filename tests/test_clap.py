@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from app.audio.clap import CLAP, UNSURE, ClapDetector
+from app.audio.clap import ANY_PACE, CLAP, UNSURE, ClapDetector, Claps
 
 RATE = 16000
 
@@ -81,3 +81,54 @@ def test_typing_does_not_count():
 def test_very_uneven_sounds_are_unsure():
     rng = np.random.default_rng(5)
     assert results(scene([(1.0, clap(rng, 0.6)), (1.4, clap(rng, 0.06))])) == [UNSURE]
+
+
+def together(*microphones):
+    """What several microphones make of it, each with its own recording."""
+    claps = Claps()
+    return [r for i in range(0, len(microphones[0]) - 512, 512) if (r := claps([m[i : i + 512] for m in microphones]))]
+
+
+def test_a_faint_tick_after_two_claps_does_not_spoil_them():
+    rng = np.random.default_rng(6)
+    assert results(scene([(1.0, clap(rng, 0.5)), (1.25, clap(rng, 0.4)), (1.5, clap(rng, 0.03))])) == [CLAP]
+
+
+def test_each_microphone_hears_only_one_clap_of_the_pair():
+    rng = np.random.default_rng(7)
+    first, second = scene([(1.0, clap(rng))]), scene([(1.3, clap(rng))], seed=1)
+    assert together(first, second) == [CLAP]
+
+
+def test_two_microphones_that_hear_everything_answer_once():
+    rng = np.random.default_rng(8)
+    pair = [(1.0, clap(rng)), (1.4, clap(rng))]
+    later = [(at + 0.03, sound * 0.3) for at, sound in pair]
+    assert together(scene(pair), scene(later, seed=1)) == [CLAP]
+    assert together(scene(pair[:1]), scene(later[:1], seed=1)) == []  # one clap in two places is still one
+
+
+def test_typing_does_not_count_on_two_microphones():
+    rng = np.random.default_rng(4)
+    for seed in range(6):
+        times = 0.6 + np.cumsum(np.random.default_rng(seed).uniform(0.13, 0.32, 14))
+        keys = [(t, clap(rng, rng.uniform(0.05, 0.12), 0.006)) for t in times]
+        assert CLAP not in together(scene(keys, seconds=6, seed=seed), scene([(t + 0.02, k * 0.6) for t, k in keys], seconds=6, seed=seed + 50))
+
+
+def any_pace(audio):
+    detector = ClapDetector(2, ANY_PACE)
+    return [r for i in range(0, len(audio) - 512, 512) if (r := detector(audio[i : i + 512]))].count(CLAP)
+
+
+@pytest.mark.parametrize("gap", [0.18, 0.3, 0.65, 1.0, 1.35])
+def test_every_pace_counts_if_the_user_wants_it(gap):
+    rng = np.random.default_rng(2)
+    assert any_pace(scene([(1.0, clap(rng, 0.3)), (1.0 + gap, clap(rng, 0.3))], seconds=5)) == 1
+
+
+def test_every_pace_does_not_let_typing_in():
+    rng = np.random.default_rng(4)
+    for seed in range(6):
+        times = 0.6 + np.cumsum(np.random.default_rng(seed).uniform(0.13, 0.32, 14))
+        assert any_pace(scene([(t, clap(rng, rng.uniform(0.05, 0.12), 0.006)) for t in times], seconds=6, seed=seed)) == 0

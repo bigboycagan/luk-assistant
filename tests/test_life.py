@@ -65,11 +65,11 @@ def test_missed_reminder_is_told_later(tmp_path):
 
 def test_modes(box, tmp_path):
     ran = []
-    fake = SimpleNamespace(apps=box.apps, files=box.files, web=box.web, music=box.music, modes=box.modes, is_known_folder=box.is_known_folder,
+    fake = SimpleNamespace(favourites=box.favourites, media=box.media, apps=box.apps, files=box.files, web=box.web, music=box.music, modes=box.modes, is_known_folder=box.is_known_folder,
                            gate=SimpleNamespace(pending=None), call=lambda name, args: ran.append((name, args)) or "Done.")
     m = Modes(fake, Store("modes", {}, tmp_path))
     assert "2 things" in m.save("study", "open Chrome and set the volume to 20 percent")
-    assert m.start("study") == "Study mode is on. "
+    assert m.start("study") == "Study mode is on."
     assert [name for name, _ in ran] == ["open_app", "change_volume"]
     with pytest.raises(ToolError):
         m.save("odd", "open Chrome and dance the tango")

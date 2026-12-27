@@ -16,13 +16,17 @@ VOICE = -24.0  # dBFS, measured from Kokoro speech
 _ANY = re.compile(r"((some|my|the|a|any)? ?(music|song|greeting song|tune)|something)?")
 
 
+def is_any(path: str) -> bool:
+    return bool(_ANY.fullmatch(path.strip().lower()))
+
+
 class Music:
     def __init__(self, speaker, files: Files, song: str | None):
         self._speaker, self._files, self.song = speaker, files, song
         self._stop = threading.Event()
 
     def play(self, path: str) -> str:
-        if _ANY.fullmatch(path.strip().lower()):
+        if is_any(path):
             if not self.song:
                 raise ToolError("You have not chosen a song yet. Pick one from the menu, or name a file.")
             target = self.song

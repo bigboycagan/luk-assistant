@@ -7,16 +7,17 @@ import re
 import threading
 from collections.abc import Callable
 
+from app.memory.respect import holy
 from app.memory.store import Store
 from app.tools.base import ToolError
 
 log = logging.getLogger("luk")
-KINDS = ("about", "preference", "project", "instruction", "task")
-MOST = {"about": 40, "preference": 40, "project": 20, "instruction": 20, "task": 40}
+KINDS = ("about", "preference", "project", "instruction", "task", "moment")
+MOST = {"about": 40, "preference": 40, "project": 20, "instruction": 20, "task": 40, "moment": 12}
 MOST_TALKS = 60
 _SECRET = re.compile(r"\b(password|passcode|pin (?:code|number)|card number|cvv|iban|api key|secret key|recovery (?:code|phrase))\b", re.I)
 _NAME = re.compile(r"(?:my name(?:'s| is)|i am called) (?P<name>[^\W\d_]+(?: [^\W\d_]+)?)$", re.I)
-_ADDRESS = re.compile(r"(?:always |please )?(?:call|address) me(?: as)? (?P<address>[^\W\d_]+(?: [^\W\d_]+)?)$", re.I)
+_ADDRESS = re.compile(r"(?:always |please )?(?:call|address) me(?: as)? (?P<en>[^\W\d_]+(?: [^\W\d_]+)?)$", re.I)
 _KIND = [(kind, re.compile(words, re.I)) for kind, words in (
     ("instruction", r"^(?:always|never|don't|do not|from now on|when i|if i)\b"),
     ("project", r"\b(?:project|working on|building|developing|making a|writing a)\b"),
@@ -27,9 +28,10 @@ _COMMON = set("the that this with what when where which about from have has had 
 _PAST = re.compile(r"\b(yesterday|last (?:time|night|week|session)|earlier|before|previous|we (?:talk|discuss|sp[eo]ke?)\w*|did (?:i|we)|remember)\b", re.I)
 LEARN = """You keep the memory of LUK, a voice assistant. Read the conversation and reply with JSON only.
 "summary": one short sentence saying what the user and LUK talked about or worked on, with the concrete subject. Leave it empty for small talk and simple commands such as opening apps, volume, time or music.
-"facts": lasting things that the USER said about themselves: name, projects, plans, preferences, standing instructions. Write each as a short sentence about "the user". Leave the list empty if there are none. Never add anything that the user did not say, and nothing that only matters today."""
-SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}, "facts": {"type": "array", "items": {"type": "string"}, "maxItems": 4}},
-          "required": ["summary", "facts"]}
+"facts": lasting things that the USER said about themselves: name, projects, plans, preferences, standing instructions. Write each as a short sentence about "the user". Leave the list empty if there are none. Never add anything that the user did not say, and nothing that only matters today.
+"moment": one funny or typical thing that the user really said or did in this talk, as a short sentence about "the user", to recall with a smile later. Leave it empty if there was none, or if the talk was sad or private."""
+SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}, "facts": {"type": "array", "items": {"type": "string"}, "maxItems": 4}, "moment": {"type": "string"}},
+          "required": ["summary", "facts", "moment"]}
 
 
 def _now() -> str:
@@ -67,12 +69,13 @@ class Memory:
         # The conversation since the last summary. It is on disk, so nothing is lost when LUK or the PC stops
         self._unread = unread or Store("unread", [])
         self._change = threading.RLock()
+        self.forget_also: Callable[[], None] = lambda: None  # the engine keeps the words of the current work
 
     # Reading
 
     @property
     def address(self) -> str:
-        return self._store.value["address"]
+        return "" if holy(self._store.value["address"]) else self._store.value["address"]
 
     @property
     def name(self) -> str:
@@ -96,6 +99,7 @@ class Memory:
         if self.address:
             lines.append(f"- Address the user as \"{self.address}\", never as sir.")
         lines += [f"- Standing instruction: {i['text']}" for i in self.items if i["kind"] == "instruction"]
+        lines += [f"- An old moment you may allude to once in a while, if it fits: {i['text']}" for i in [i for i in self.items if i["kind"] == "moment"][-2:]]
         return "\n\nFrom your memory:\n" + "\n".join(lines) if lines else ""
 
     def relevant(self, request: str, most: int = 6) -> str:
@@ -119,14 +123,16 @@ class Memory:
     # Tools
 
     def remember(self, fact: str) -> str:
-        fact = re.sub(r"^(?:that) ", "", fact.strip().rstrip("."), flags=re.I)
+        fact = re.sub(r"^that ", "", fact.strip().rstrip("."), flags=re.I)
         if _SECRET.search(fact):
             raise ToolError("I'd rather not keep secrets like that in a plain file, sir.")
+        if holy(fact) and (_NAME.search(fact) or _ADDRESS.search(fact) or re.search(r"\b(?:call|address)\b", fact, re.I)):
+            raise ToolError("That name I leave to a higher authority, sir. I'll keep calling you as before.")
         if m := _NAME.search(fact):
             self._set(name=m["name"].title())
             return f"A pleasure, {m['name'].title()}. I'll remember that."
         if m := _ADDRESS.search(fact):
-            address = m["address"]
+            address = m["en"]
             self._set(address="" if address.lower() == "sir" else address)
             return f"As you wish, {address}."
         self.add(fact, next((kind for kind, pattern in _KIND if pattern.search(fact)), "about"))
@@ -162,6 +168,7 @@ class Memory:
             if self._all(fact):
                 self._set(name="", address="", items=[], talks=[])
                 self._unread.set([])
+                self.forget_also()
                 return "Forgotten, all of it."
             wanted = words(fact)
             entries = [*self.items, *self.talks]
@@ -209,8 +216,12 @@ class Memory:
         with self._change:
             self._set(items=[i for i in self.items if i != entry], talks=[t for t in self.talks if t != entry])
 
-    def set_name(self, name: str, address: str) -> None:
+    def set_name(self, name: str, address: str) -> bool:
+        """False if one of them is a name that LUK does not call people. Nothing changes then."""
+        if holy(name) or holy(address):
+            return False
         self._set(name=name.strip(), address="" if address.strip().lower() == "sir" else address.strip())
+        return True
 
     def _set(self, **parts) -> None:
         with self._change:
@@ -260,6 +271,10 @@ class Memory:
                         self._set(name=m.group(1).title())
                     continue
                 self.add(fact, next((kind for kind, pattern in _KIND if pattern.search(fact)), "about"), learned=True)
+            moment = str(found.get("moment") or "").strip().rstrip(".")
+            carried = words(moment)
+            if len(carried) >= 2 and len(carried & said) >= 0.5 * len(carried) and not _SECRET.search(moment) and not any(len(carried & k) >= 0.7 * len(carried) for k in known):
+                self.add(moment, "moment", learned=True)
         self._unread.set(self._unread.value[len(lines):])
         log.info("memory: read the last conversation")
         return True

@@ -1,4 +1,4 @@
-"""LUK: a background program with a tray icon. The panel is built when the user first opens it."""
+"""LUK: a background program with a tray icon and a small orb on the screen, which opens into the bar."""
 import faulthandler
 import logging
 import logging.handlers
@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -33,14 +34,18 @@ class Shell(QObject):
         from app.shell.session import Session
         from app.shell.tray import Tray
 
-        self._app, self._panel, self._leaving = app, None, False
+        self._app, self._panel, self._focus, self._leaving = app, None, None, False
         self.state, self.user, self.reply, self.question, self.problem, self.notice = "loading", "", "", None, "", ""
+        self.told = 0.0  # when the last reply came
         self.service = Service(self.event.emit)
         self.event.connect(self._on_event)
         self.tray = Tray(self)
         self.session = Session()
         self.session.devices_changed.connect(self.service.devices_changed)
         self.session.locked.connect(self.close_panel)
+        self.session.shortcut.connect(self.toggle_panel)
+        self.session.focus.connect(self.open_focus)
+        self.session.escape.connect(lambda: self._focus and self._focus.escape())
         instance.asked.connect(self._asked)
         self._pulse = QTimer(self, interval=15000)  # notices a sound device that died silently
         self._pulse.timeout.connect(self.service.check_devices)
@@ -58,11 +63,44 @@ class Shell(QObject):
     # Panel
 
     def open_panel(self, page: str = "talk") -> None:
+        self.show_orb()
+        self._panel.open(page)
+
+    def show_orb(self) -> None:
         if not self._panel:
             from app.interface.panel import Panel
 
             self._panel = Panel(self)
-        self._panel.open(page)
+            self._panel.rest()
+
+    # Focus
+
+    def make_focus(self) -> None:
+        """Ahead of time, so that Focus only has to appear."""
+        from app.interface.focus_bar import FocusBar
+
+        self._focus = FocusBar(self)
+        self._focus.stay.connect(self.session.catch_escape)
+
+    def open_focus(self) -> None:
+        if not self._focus:
+            self.make_focus()
+        came = "luk"
+        if self._panel and self._panel.is_open:
+            came = "mark" if self._panel.page == "coworker" and self.service.desk and self.service.desk.on else "luk"
+            self._panel.dismiss()
+        self._focus.toggle(came)
+
+    def leave_focus(self, to: str) -> None:
+        """From Focus to LUK, to Mark or to a page of LUK. The cloud becomes the icon of the one who takes over."""
+        self._focus.dismiss()
+        if self.service.focus.holds and to != "mark":  # LUK's model comes back at once, and the icon shows how far it is
+            threading.Thread(target=self.service.focus.leave, name="focus leaves", daemon=True).start()
+        self.show_orb()
+        self._panel.arrive({"luk": "talk", "mark": "coworker"}.get(to, to))
+
+    def toggle_panel(self) -> None:
+        self.close_panel() if self._panel and self._panel.is_open else self.open_panel()
 
     def close_panel(self) -> None:
         if self._panel:
@@ -77,8 +115,19 @@ class Shell(QObject):
     # Events
 
     def _on_event(self, kind: str, data) -> None:
+        if kind == "focus":
+            if self._focus:
+                self._focus.refresh()
+            return
         if kind == "control":
+            if data == "focus":
+                self.open_focus()
+                return
             {"offline": self.quit, "restart": self.restart}[data]()
+            return
+        if kind == "coworker":  # often, while the large model writes
+            if self._panel:
+                self._panel.refresh(kind)
             return
         if kind == "setting":
             self.service.change(*data)
@@ -87,7 +136,7 @@ class Shell(QObject):
         elif kind == "user":
             self.user, self.reply = data, ""
         elif kind == "luk":
-            self.reply = data
+            self.reply, self.told = data, time.monotonic()
         elif kind == "confirm":
             self.question = data
         elif kind == "error":
@@ -111,7 +160,8 @@ class Shell(QObject):
             return
         self._leaving = True
         log.info("restarting" if restart else "going offline")
-        self.close_panel()
+        if self._panel:
+            self._panel.vanish()
         self.tray.hide()
         self.session.close()
 
@@ -127,6 +177,17 @@ class Shell(QObject):
                              creationflags=subprocess.DETACHED_PROCESS, close_fds=True)
         logging.shutdown()
         os._exit(0)  # the models leave threads behind that would keep Python waiting
+
+    def open_models(self) -> None:
+        """The choice of the language models, in a window of its own."""
+        from app.interface.models import ModelsWindow
+
+        try:
+            self._models.raise_()
+        except (AttributeError, RuntimeError):  # never opened, or closed again
+            self._models = ModelsWindow(self.service, self.restart)
+        self._models.show()
+        self._models.activateWindow()
 
     def restart(self) -> None:
         self.quit(restart=True)
@@ -157,11 +218,12 @@ def main() -> None:
     if "--quit" in sys.argv:
         return
     _write_log()
+    sys.setswitchinterval(0.001)  # Python threads take turns more often, so that a busy one does not hold up the animation
     log.info("LUK starts%s", " in the background" if background else "")
     shell = Shell(app, instance)
     shell.begin()
-    if not background:
-        shell.open_panel()
+    QTimer.singleShot(1500, lambda: shell._focus or shell.make_focus())  # after LUK itself is on the screen
+    shell.show_orb() if background or restarted else shell.open_panel()
     app.exec()
     shell.quit()
 

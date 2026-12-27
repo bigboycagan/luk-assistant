@@ -12,7 +12,9 @@ FOLDER = Path(__file__).parents[2] / "models" / "kws" / "sherpa-onnx-kws-zipform
 PHRASES = [
     ("HEY LUKE", 2.0, 0.15), ("HEY LOOK", 1.5, 0.2), ("HEY LUCK", 1.5, 0.2), ("HEY LUC", 1.5, 0.2),
     ("LUKE", 1.5, 0.3),
+    ("DADDY'S HOME", 2.5, 0.08), ("DADDY IS HOME", 2.0, 0.1), ("DADDIES HOME", 2.0, 0.08), ("DADDY HOME", 2.0, 0.1), ("DADDY'S BACK", 2.0, 0.1),
 ]
+ARRIVAL = "DADDY"  # how the phrases begin that greet LUK instead of calling it
 
 
 class WakeWord:

@@ -1,0 +1,21 @@
+# Builds LUK-Setup.exe and puts it on a release whenever a tag such as v1.0.0 is pushed.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r installer/requirements.txt
+      - run: python installer/build.py
+      - run: gh release create ${{ github.ref_name }} dist/LUK-Setup.exe --title "LUK ${{ github.ref_name }}" --generate-notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -91,7 +91,7 @@ class Apps:
         if app_id in EXECUTABLES.values() or re.match(r"[a-z]{3,}://", app_id):
             os.startfile(app_id)
         else:
-            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+            os.startfile(f"shell:AppsFolder\\{app_id}")  # half a second sooner than through explorer.exe
         return f"Opening {name}."
 
     @staticmethod

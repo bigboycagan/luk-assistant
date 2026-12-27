@@ -7,10 +7,14 @@ from types import SimpleNamespace as S
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLineEdit, QSystemTrayIcon
 
 from app.configuration.settings import ROOT, Settings
 from app.interface.look import Spring
+from app.interface.words import WORDS
 from app.shell.instance import Instance
 from app.shell.tray import Tray
 
@@ -28,7 +32,7 @@ def app():
 def shell():
     calls = []
     memory = S(name="", address="", items=[], talks=[], set_name=lambda *a: None)
-    service = S(engine=None, settings=Settings(), loading=[], listening=True, mic_problem="", memory=memory, levels=lambda: (0.0, 0.0), mic=S(name="Headset", active=True),
+    service = S(engine=None, desk=None, focus=S(returning=None, loaded=None, holds=False), settings=Settings(), loading=[], listening=True, mic_problem="", memory=memory, levels=lambda: (0.0, 0.0), mic=S(name="Headset", active=True),
                 set_language=lambda lang: calls.append(lang), type=lambda text: calls.append(text), answer=lambda yes: calls.append(yes), interrupt=lambda: calls.append("stop"),
                 change=lambda name, value: calls.append((name, value)))
     s = S(service=service, calls=calls, state="asleep", user="", reply="", question=None, problem="", notice="")
@@ -36,6 +40,7 @@ def shell():
     s.set_listening = lambda on: calls.append(("listen", on))
     s.restart, s.quit = lambda: calls.append("restart"), lambda: calls.append("exit")
     s.tray = S(refresh=lambda: None)
+    s.open_models, s.open_focus = lambda: calls.append("models"), lambda: calls.append("focus")
     return s
 
 
@@ -63,19 +68,104 @@ def test_every_menu_item_does_something(app, shell):
     for action in tray._menu.actions():
         if action.isEnabled() and not action.isSeparator() and not action.menu():
             action.trigger()
-    assert shell.calls == ["open talk", ("listen", False), "open memory", "open settings", "restart", "exit"]
+    assert shell.calls == ["open talk", "focus", ("listen", False), "open memory", "open settings", "restart", "exit"]
 
 
-def test_panel_hides_and_comes_back_as_the_same_window(app, shell):
+def click(panel, spot):
+    QTest.mouseClick(panel, Qt.MouseButton.LeftButton, pos=spot)
+
+
+def right_click(panel, spot):
+    QApplication.sendEvent(panel, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, spot, panel.mapToGlobal(spot)))
+
+
+def orb_of(panel):
+    return panel.orb.mapTo(panel, panel.orb.rect().center())
+
+
+def test_only_the_orb_rests_on_the_screen(app, shell):
+    from app.interface.panel import ROW, Panel
+
+    panel = Panel(shell)
+    panel.rest()
+    run(app, 0.8)
+    assert panel.isVisible() and not panel.is_open and panel._body.width() == ROW == panel._body.height()
+    for kind in ("state", "luk", "user", "mic"):  # a clap, a reminder: LUK speaks, but the bar stays closed
+        shell.state, shell.reply = "speaking", "You are perfect, sir."
+        panel.refresh(kind)
+    run(app, 0.3)
+    assert not panel.is_open and panel._body.width() == ROW
+    right_click(panel, orb_of(panel))
+    assert shell.calls == [("listen", False)] and not panel.is_open
+    shell.state, shell.service.listening = "asleep", False
+    panel.refresh("mic")
+    assert panel.orb.state == "off"
+    right_click(panel, orb_of(panel))
+    assert shell.calls[-1] == ("listen", True)
+    click(panel, orb_of(panel))  # opens the glass, and another click folds it
+    run(app, 0.8)
+    assert panel.is_open and panel._body.width() > ROW
+    click(panel, orb_of(panel))
+    run(app, 0.8)
+    assert not panel.is_open and panel._body.width() == ROW and len(shell.calls) == 2
+    panel.vanish()
+    run(app, 0.8)
+    assert not panel.isVisible() and not panel._timer.isActive()
+
+
+def test_dragging_the_orb_does_not_touch_the_microphone(app, shell):
     from app.interface.panel import Panel
+
+    panel = Panel(shell)
+    panel.rest()
+    run(app, 0.6)
+    start, spot = panel._home, orb_of(panel)
+    QTest.mousePress(panel, Qt.MouseButton.LeftButton, pos=spot)
+    QTest.mouseMove(panel, spot + QPoint(0, 60))
+    QTest.mouseRelease(panel, Qt.MouseButton.LeftButton, pos=orb_of(panel))
+    assert shell.calls == [] and panel._home != start
+    panel.vanish()
+    run(app, 0.6)
+
+
+def test_a_conversation_moves_only_the_orb_and_an_opened_bar_folds_afterwards(app, shell, monkeypatch):
+    from app.interface import panel as module
+
+    monkeypatch.setattr(module, "LINGER", 0.5)
+    monkeypatch.setattr(module.Panel, "isActiveWindow", lambda self: False)
+    panel = module.Panel(shell)
+    panel.rest()
+    for state, kind in (("hearing", "called"), ("thinking", "state"), ("speaking", "luk")):
+        shell.state = state
+        panel.refresh(kind)
+        run(app, 0.3)
+        assert not panel.is_open and panel._body.width() == module.ROW and panel.orb.state == state
+    panel.open()
+    run(app, 1.6)
+    assert panel.is_open and panel._body.width() > module.ROW  # it stays open during the conversation
+    shell.state = "asleep"
+    panel.refresh("state")
+    run(app, 2.5)
+    assert not panel.is_open and panel.isVisible() and panel._body.width() == module.ROW
+    shell.question = "Shall I?"
+    panel.refresh("confirm")
+    assert not panel.is_open  # LUK asks aloud, and the buttons are one click away
+    shell.question = None
+    panel.vanish()
+    run(app, 0.8)
+
+
+def test_panel_folds_and_opens_as_the_same_window(app, shell):
+    from app.interface.panel import ROW, WIDE, Panel
 
     panel = Panel(shell)
     panel.open()
     run(app, 0.8)
     assert panel.isVisible() and panel._timer.isActive() and panel.windowOpacity() > 0.99
+    assert panel._body.height() == ROW and ROW < panel._body.width() < WIDE  # with nothing to say it is only the bar
     panel.close()
     run(app, 0.8)
-    assert not panel.isVisible() and not panel._timer.isActive()
+    assert panel.isVisible() and panel._body.width() == ROW
     panel.open("settings")
     panel.dismiss()  # changing one's mind in the middle of the movement
     run(app, 0.05)
@@ -84,11 +174,70 @@ def test_panel_hides_and_comes_back_as_the_same_window(app, shell):
     assert panel.isVisible() and panel.page == "settings"
     panel.show_page("talk")
     run(app, 1)
-    panel._first.input.setText("what time is it")
-    panel._first.input.returnPressed.emit()
+    panel.input.setText("what time is it")
+    panel.input.returnPressed.emit()
     assert "what time is it" in shell.calls and panel._second is None
-    panel.close()
+    panel.vanish()
     run(app, 0.8)
+
+
+def test_bar_opens_for_an_answer_and_closes_again(app, shell):
+    from app.interface.panel import ANSWER, ROW, WIDE, Panel
+
+    panel = Panel(shell)
+    panel.open()
+    shell.state, shell.user = "thinking", "how do black holes form"
+    panel.refresh("user")
+    assert panel.input.placeholderText().startswith("how do") and panel.button.kind == "stop"
+    panel.button.click()
+    assert shell.calls == ["stop"]
+    shell.state, shell.reply = "speaking", "A star collapses under its own weight."
+    panel.refresh("luk")
+    run(app, 1)
+    short = panel._body.height()
+    assert short > ROW and panel._body.width() == WIDE and panel.answer.isVisible()
+    shell.reply = "A star collapses under its own weight. " * 40
+    panel.refresh("luk")
+    run(app, 1)
+    assert short < panel._body.height() == ROW + ANSWER  # a long answer scrolls
+    shell.state, shell.user, shell.reply = "asleep", "", ""
+    panel.refresh("state")
+    run(app, 1)
+    assert panel._body.height() == ROW and panel.button.kind == "mic"
+    panel.button.click()
+    assert shell.calls[-1] == ("listen", False)
+    panel.vanish()
+    run(app, 1)
+
+
+def test_shortcuts_are_edited_on_the_settings_page(app, shell):
+    from app.interface.pages import SettingsPage
+
+    shell.service.settings.favourites = {"Night Train": "https://example.org/a"}
+    page = SettingsPage(shell, WORDS["en"])
+    fields = [f for f in page.findChildren(QLineEdit)]
+    assert [f.text() for f in fields] == ["Night Train", "https://example.org/a", "", ""]
+    fields[1].setText("https://example.org/b")
+    fields[1].editingFinished.emit()
+    assert shell.calls[-1] == ("favourites", {"Night Train": "https://example.org/b"})
+    fields[2].setText("News")
+    fields[2].editingFinished.emit()
+    assert len(shell.calls) == 1  # a name alone is not a shortcut yet
+    fields[3].setText("https://example.org/news")
+    fields[3].editingFinished.emit()
+    assert shell.calls[-1][1]["News"] == "https://example.org/news"
+
+
+def test_an_old_answer_is_not_there_the_next_time(app, shell):
+    from app.interface.panel import ROW, Panel
+
+    panel = Panel(shell)
+    shell.reply, shell.told = "Something from this morning.", time.monotonic() - 3600
+    panel.open()
+    run(app, 1)
+    assert panel._body.height() == ROW
+    panel.vanish()
+    run(app, 1)
 
 
 def test_second_start_only_reports(app):

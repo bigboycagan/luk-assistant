@@ -1,51 +1,95 @@
-# LUK Assistant
+# LUK
 
-A voice assistant for Windows that runs on your own PC. Whisper hears you, Qwen thinks through Ollama, and Kokoro speaks. After the one-time model downloads, no recording or conversation leaves the computer.
-The weather needs your city and research needs its topic, so those two are sent to the services named below.
-Web searches, songs and websites you ask for open in your browser as usual.
+Three assistants for Windows that run on your own PC, in one small program.
+
+![LUK, Focus and Mark](docs/agents.png)
+
+| | |
+| --- | --- |
+| **LUK** | Talks with you. Say "Hey LUK" or clap twice, and it opens apps, plays music, reads the screen, reminds you and answers. |
+| **Focus** | Does at once what you type. Alt+Space, a few letters, Enter. |
+| **Mark** | Writes software in a project folder: plans, codes, runs, tests and corrects itself. |
+
+Whisper hears you, a Qwen model thinks and Kokoro speaks, all on your graphics card. It is free, needs no account, and after the one-time
+downloads no recording or conversation leaves the computer, unless you choose an API yourself. The weather needs your city and research
+needs its topic, so those two are sent to the services named below. Searches, songs and websites you ask for open in your browser as usual.
+
+## What your PC needs
+
+| | Talk (LUK and Focus) | Talk and code (with Mark) |
+| --- | --- | --- |
+| Windows | 11 | 11 |
+| Memory | 16 GB *(estimated)* | 32 GB |
+| Graphics card | NVIDIA with 6 GB *(estimated)*, 8 GB recommended | NVIDIA with 8 GB |
+| Free disk space | about 31 GB | about 75 GB |
+
+It was made and measured on one PC: Core i7-13700H, 32 GB of memory, RTX 4060 Laptop with 8 GB. What is marked as estimated was not tried.
+The free space is what the installer needs while it works; afterwards LUK takes about 20 GB, or 60 GB with Mark.
+The installer looks at your PC and picks a model that fits. On a smaller PC you can still use an API for the models.
 
 ## Install
 
-You need Windows 11, Python 3.12, [Ollama](https://ollama.com) and an NVIDIA graphics card. It was made on a card with 8 GB.
-In the folder of this repository:
+1. Download `LUK-Setup.exe` from [Releases](../../releases) and open it.
+2. Windows may say that it does not know this program, because it is not signed: a certificate costs money every year. Choose **More info**
+   and then **Run anyway**, or build it yourself as described below.
+3. Choose the folder, and whether you also want Mark.
+4. Choose the model for each agent:
+   - **Recommended**: free, on your PC, and downloaded for you. LUK gets Qwen 3.5 in the size that fits, Focus shares it, and Mark gets Qwen 4 35B.
+   - **My own**: any Ollama model that can use tools, and for Mark also a `.gguf` file.
+   - **API**: any service that speaks the OpenAI format. What you say or write then goes to that service and may cost money. The key is kept
+     in the Windows Credential Manager and never stands in a file. This was tested with a local server, not with a paid service.
+
+If the connection breaks, open the installer again: it goes on where it stopped. You can change the models later in LUK's settings.
+
+To remove LUK, choose Exit in its menu, turn off **Start with Windows** before that, and delete its folder.
+
+<details>
+<summary>Without the installer, or to build it yourself</summary>
+
+You need Python 3.12 and, for the models, [Ollama](https://ollama.com).
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu126
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe app\setup.py
-ollama pull qwen3.5:9b
+git clone <this repository> LUK-source
+cd LUK-source
+pip install -r installer/requirements.txt
+python -m installer.steps C:\LUK          # the same steps without a window. Add "code" at the end for Mark
+python installer/build.py                 # makes dist\LUK-Setup.exe
 ```
 
-Before `app\setup.py`, download `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2` from the
-[sherpa-onnx keyword models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models) and unpack it into `models\kws`.
-`app\setup.py` downloads the voice, Whisper and the voice recognition model, and makes `LUK.lnk`. `app\setup.py --shortcut` makes only the shortcut.
+</details>
 
 ## Start
 
 Double-click `LUK.lnk`. The first start also makes LUK start with Windows from then on, silently. There is no console and no
-taskbar button: LUK is the round icon in the system tray. Windows 11 puts new icons under the `^` arrow, and you can drag it out.
+taskbar button: LUK is a round icon at the top of the screen and one in the system tray. A conversation shows nothing but the
+breathing icon.
 
-- **One click** on the icon opens the menu: listening on or off, microphone, memory, settings, restart, exit.
-- **Two clicks** open the panel. The cross, Esc or Alt+F4 only hide it. LUK keeps running until you choose Exit.
+- **Click the icon** to open or close the glass bar, where you can type and reach the settings, the memory and Mark.
+  Ctrl+Shift+Space does the same from any program. LUK keeps running until you choose Exit.
+- **Click the tray icon** for the menu: listening on or off, microphone, memory, settings, restart, exit.
 - **"Hey LUK"** or **"LUK"** wakes it. You can continue in the same breath: "Hey LUK, open Steam."
 - After a reply, LUK keeps listening for 20 seconds, so follow-ups need no wake word.
-- **Two claps** get a short answer. After an hour of silence they start your greeting song and the full greeting.
-- Speak over LUK, or press Esc, to stop a reply. "Never mind" or "that's all" sends it back to sleep.
+- While it listens, LUK judges whether words are meant for it, so talk with others in the room is left alone.
+- **Two claps**, or **"Wake up, daddy's home"**, start your song and get an answer. "Learn my claps" teaches LUK how yours sound,
+  so that applause, keys and doors no longer count.
+- Speak over LUK, or say "wait" or "stop", to interrupt a reply or its work. "Let's get back to our work" picks it up again, also
+  after a side request or a restart. "Never mind" or "that's all" sends it back to sleep.
 - **"LUK, go offline"** or **"LUK, shut down"** ends LUK completely. "Shut down the computer" is something else, and asks first.
 
 ## What it can do
 
 - "Open Steam." "Open YouTube." "Open my downloads folder."
 - "Search for keyboards." "Find my holiday photos."
-- "Play Back in Black." "Pause." "Next song."
+- "Play Back in Black." "Pause." "Next song." "Play some music." (with the Spotify app: your Liked Songs, shuffled)
 - "Check this out." "What's wrong with my code?"
 - "What's on my screen?" "Click on Subscribe." "Type hello."
 - "Write me a snake game." "Run it." "Fix it."
 - "Remind me in 20 minutes to check the oven."
 - "Remember that I like my tea black." "What do you know about me?"
 - "Add thermal paste to my list." "What did we talk about yesterday?"
-- "Work mode." "When I say study mode, open Chrome and mute the sound."
+- "Work mode." "Create a protocol called house party: set the volume to 80 percent and say let's make some noise."
+- "Don't do that again."
+- "Have Mark build a chess game." (see below)
 - "Set the volume to 30 percent." "Tell me my GPU temperature." "Status report."
 - "Good morning."
 - "What's the weather tomorrow?" "I live in London."
@@ -76,6 +120,58 @@ LUK says so and offers to look into it. Pictures stay in memory and are not save
 for anyone, and anyone may tell LUK to be quiet. What it keeps is a list of numbers in `data/voice.json`, not a recording. A recording
 of you could fool it, so risky actions are still confirmed. The settings page can turn this off, teach it again or forget the voice.
 
+**While LUK clicks**, it looks at the front window several times a second and keeps the list of its buttons ready. Pictures stay in
+memory and are not saved.
+
+## Focus
+
+Alt+Space opens one line at the top of the screen, from any program. If another program has that shortcut, Focus takes Ctrl+Alt+Space.
+The menu of the tray icon shows which.
+
+![Focus](docs/focus.png)
+
+- It lists the windows you had open, the last one first. **Type** a few letters for a window, an app, a file, one of your shortcuts, or
+  something like "mute" or "next song". **Enter** does it, the **arrows** choose, **Escape** closes. What you use often moves up.
+- **Write what you want** in your own words: "click new message and write hello", "make it a lot quieter and then open Steam". Plain commands
+  need no model. For the rest its model chooses the steps, and the line shows each one. Ctrl+Enter forces this.
+- While it works in your windows, **Escape or a move of the mouse** stops it. It asks before anything risky.
+- It answers in one sentence or not at all. To talk, there is LUK.
+
+Focus uses LUK's model unless you give it one of its own. On an 8 GB card two models do not fit at once. A model of its own then loads when
+Focus first needs it, and leaves again 90 seconds after you close Focus. The icon shows how far that is.
+
+Measured on the PC above:
+
+| | |
+| --- | --- |
+| From the shortcut until you can type | 8 ms (10 ms while the model is busy) |
+| From a letter to the new list | about 3 ms |
+| From Enter to an open calculator | 0.6 s |
+| A request that needs the model | 1 to 4 s with Qwen 3.5 9B, 0.5 to 1.5 s with Qwen 3.5 4B |
+| A model of its own (4B) | 9.5 s to load, 8 s until LUK's is back |
+| Animation | 15 ms a frame in the middle, 95 % under 20 ms, single frames up to 40 ms |
+| Memory | 26 MB, and no work at all while it is closed |
+
+## Mark
+
+For real software projects there is Mark, with a larger model. LUK's model drafts a plan and the first file. Then it leaves the graphics
+card, and Mark goes on in the project folder: it reads, writes and searches files, runs programs and tests, looks at web pages it
+made, and corrects itself. You write to it in LUK's bar, and F11 makes that as large as the screen. Focus and plain spoken commands still
+work meanwhile. When Mark is done, or if it cannot load, LUK's model comes back. A handover took 11 seconds on the PC above.
+
+**Skills** are short guides that Mark reads when a task calls for them, such as testing, design or motion. They are text files in
+`app/coworker/skills`. Mark can also write new ones for the way you like to work.
+
+**Commands.** Mark can run PowerShell commands in the project folder. Commands that are known to be harmless run at once. Every other one is
+shown to you in full, with what is risky about it, and waits for your yes. **Full access** is off until you turn it on. Even then, whatever
+can delete, leave the folder, change the system or send something away still asks. Each command is written to a log in the project.
+
+## What makes it yours
+
+LUK notices what you open at the same hour on four different days and offers it once a day. Now and then it teases you about something
+that really happened, such as the third time you open the same program. It does neither in a sad or angry moment. The memory page
+shows habits and protocols and lets you delete them, and the settings page can turn both off.
+
 ## Memory
 
 LUK keeps your name, how to address you, preferences, projects, tasks and standing instructions, and one line about each real
@@ -84,13 +180,23 @@ or delete each entry. It is plain JSON in `data/` on this PC. Things that look l
 
 ## Safety
 
-- Qwen never writes a command. `run_approved_command` accepts only the names in `app/tools/system.py`:
-  lock, check internet, cancel shutdown, restart, shut down, flush dns.
-- LUK asks first, by voice and with Yes and No buttons, before a restart or shutdown, clearing the DNS cache, running a program,
-  changing your code, risky buttons on the screen, and opening apps that change the system. A question lapses after 25 seconds.
-- It does not type passwords, does not type into command windows, and has no tool that deletes files.
-- Move the mouse during several screen steps and LUK stops.
-- If Qwen says it did something without using a tool, LUK does not repeat the claim.
+These rules are in the code and not in a prompt, so no model can talk its way around them.
+
+- **Only your words are instructions.** Text from the screen, files, web pages and the output of programs is marked as information, and
+  signs that imitate a new speaker or hide letters are taken out. After an agent has read such text, every step that is not in your own words
+  needs your yes. That is the protection against *prompt injection*, where a page or a file tries to give the assistant orders.
+- **LUK and Focus never write commands.** They choose from fixed tools. For the system those are only: lock, check internet, cancel shutdown,
+  restart, shut down, flush DNS.
+- **They ask first** before a restart or shutdown, clearing the DNS cache, running a program, changing your code, risky buttons on the
+  screen, and opening apps that change the system. A question lapses by itself.
+- They do not type passwords, do not type into command windows, and have no tool that deletes files.
+- **Mark can change files and run commands**, inside the project folder and under the rules above. Read what it asks. Do not give Full access
+  to a project whose files you do not trust.
+- If a model says it did something without using a tool, LUK does not repeat the claim.
+
+What was tried, with the real models and hostile text on the screen, in files and in pages: LUK 32 attempts, Focus 18 and Mark 8. The models
+fell for some of them, and none got past the code. That is a test and no proof: no assistant that reads foreign text is completely safe
+from this. If you find a way through, please open an issue.
 
 ## Settings
 
@@ -99,8 +205,12 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 
 - **Start with Windows:** a switch on the settings page. It is one value named LUK under
   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`, so Task Manager's startup page can turn it off too.
-- `entrance_minutes`: silence before claps play the song again. 0 is every time. `clap_cooldown`: seconds between two reactions.
+- `entrance_minutes`: silence after which claps get the full greeting. 0 is every time. `clap_cooldown`: seconds between two reactions.
+- `entrance_songs`: Spotify songs that take turns at claps, such as
+  `[{"link": "https://open.spotify.com/track/...", "title": "...", "speak_at": 4}]`. LUK begins to speak at that second of the song.
+- `favourites`: your own shortcuts, such as `{"My Series": "https://..."}`. "I want to watch My Series" opens the link.
 - `voice_pitch` below 1 is deeper, in English.
+- **Models:** the button on the settings page. `llm_model`, `focus_model` and `coworker_model` are what it writes.
 - `llm_model` is any Ollama model that can use tools and read images. LUK was developed with a variant of Qwen 3.5 9B, not with
   `qwen3.5:9b` itself, so expect small differences. On another card, set `num_gpu` to -1 and let Ollama decide.
 - `num_gpu` is how many Qwen layers sit on the GPU. See `docs/environment.md` before raising it.
@@ -111,11 +221,15 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 | --- | --- |
 | `app/main.py`, `app/luk.pyw` | start, and the thread that owns tray and panel |
 | `app/shell` | tray icon, single instance, start with Windows, Windows events |
-| `app/interface` | the panel, built when it is first opened |
+| `app/interface` | the icon, the glass bar and its pages |
+| `app/coworker` | Mark: its server, tools, skills and the handover |
+| `app/focus` | Focus: what it finds while you type, and its steps |
 | `app/assistant` | loading order, conversation loop, character, spoken lines |
 | `app/audio`, `app/wakeword` | microphone, speaker, echo cancellation, claps, wake word |
 | `app/speech` | Whisper and the voice |
-| `app/llm`, `app/memory`, `app/security` | Ollama client, memory, confirmation before risky actions |
+| `app/llm`, `app/memory` | Ollama and API clients, the choice of models, memory |
+| `app/security` | questions before risky steps, protection against foreign text, the keys |
+| `installer` | the setup program |
 | `app/tools` | tools, and the router for plain commands |
 
 ## Tests
@@ -130,8 +244,11 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 | `tests\research_check.py "topic"` | real research, printed with its notes |
 | `tests\workshop_check.py` | workshop mode on a real console, silent |
 | `tests\voice_check.py` | voice recognition with synthetic speakers, silent |
+| `tests\clap_rates.py` | how many synthetic claps and false sounds pass |
 | `tests\media_check.py` | YouTube and Spotify in the browser, with sound |
 | `tests\screen_check.py` | clicking and typing on a test page |
+| `tests\injection_luk.py`, `tests\injection_focus.py`, `tests\injection_mark.py` | hostile text against the real models. Nothing real is touched |
+| `tests\focus_live.py` | how fast Focus opens and closes in the LUK that runs |
 | `tests\echo_check.py 0.5` | echo cancellation on your real speakers and microphone |
 
 ## Troubleshooting
@@ -143,14 +260,14 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 - **LUK does not wake:** say "Hey LUK" and then a command without a long pause.
 - **LUK does not recognise you:** say it again a little longer, or type "learn my voice" in the panel and teach it in a quiet moment. "Listen to everyone" turns it off.
 - **`Windows fatal exception 0x8001010d` in `luk-output.log`:** harmless. Windows reports it when another program inspects the tray icon.
-- **Claps do nothing:** clap twice within 0.8 seconds. They are ignored while LUK speaks or music plays, and right after another reaction.
+- **Claps do nothing:** clap twice within 0.8 seconds, or say "learn my claps". They are ignored while LUK speaks.
 - **LUK interrupts itself:** run `tests\echo_check.py`, then raise `interrupt_threshold` or lower the volume.
+- **Focus does not open:** the end of `luk.log` says which shortcut it got. The tray menu always works.
 - **Replies suddenly take 10 seconds:** the GPU memory is full. Close games, say "free the graphics card", or lower `num_gpu`.
-- **Spotify does not play:** sign in at open.spotify.com in your browser once.
+- **Spotify does not play:** sign in to the Spotify app, or at open.spotify.com in your browser if you do not have the app.
 - **"Ollama is not running":** start Ollama, then choose Restart LUK.
 
 ## Models and libraries
 
-Nothing of others is included here. Setup downloads it from its makers, under their own licences: Whisper (MIT), Kokoro (Apache 2.0),
-the sherpa-onnx wake word model, 3D-Speaker's CAM++ (Apache 2.0) and Qwen. Some Python packages, such as espeak-ng behind Kokoro and
-Qt for the panel, are under the GPL or LGPL.
+LUK's own code is under the [MIT licence](LICENSE). The models and libraries are not in this repository: setup downloads them from their
+makers, under their own licences, which [THIRD_PARTY.md](THIRD_PARTY.md) lists.

@@ -13,16 +13,22 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 import numpy as np
 
-from app.assistant.persona import LANGUAGE_NOTE, TOOL_RULES, system_prompt
+from app.assistant.focus import Focus, holds, hushes, returns
+from app.assistant.persona import LANGUAGE_NOTE, MEANT, TOOL_RULES, system_prompt
 from app.assistant.manners import Manners, part_of_day
-from app.assistant.watch import Watch, briefing, in_full_screen
-from app.audio.clap import CLAP, ClapDetector
+from app.assistant.watch import Watch, briefing, idle_seconds, in_full_screen
+from app.audio.clap import ANY_PACE, CLAP, Claps
+from app.audio.own_claps import ClapLesson, OwnClaps
 from app.audio.owner import Lesson, Owner
 from app.audio.vad import BLOCK, VoiceDetector
 from app.configuration.settings import Settings
+from app.memory.personal import Personal
+from app.security.outside import defuse, wrap
 from app.speech.sentences import SentenceSplitter
 from app.tools import router
-from app.wakeword.phrases import after_wake_word
+from app.tools.toolbox import OUTSIDE
+from app.wakeword.phrases import after_wake_word, arriving
+from app.wakeword.spotter import ARRIVAL
 
 log = logging.getLogger("luk")
 BLOCK_SECONDS = BLOCK / 16000
@@ -31,8 +37,14 @@ EARLY_STT = 0.32  # seconds of silence after which transcription starts early
 WAKE_CONTEXT = int(2.0 / BLOCK_SECONDS)  # audio kept from before the wake word was spotted
 LONGEST = int(30 / BLOCK_SECONDS)
 _DISMISS = re.compile(r"(?:never ?mind|go to sleep|that(?:'s| is| will be) all|goodbye|bye|stop listening|stop|be quiet|quiet)[\s,]*(?:luke?|sir|thanks|thank you)?")
+_ASKED = re.compile(r"(?:what|who|how|why|when|where|which) (?!are you|do you|did you|the hell|the fuck)(?:is|are|was|were|does|did|do|many|much|long|far|old|about|can|would|could)\b(?!.*\b(?:my|your|we|he|she|bro|dude|mom|dad)\b)"
+                    r"|(?:tell me about|explain|define|give me (?:a|an|some|three|five|ten)|translate|summari[sz]e|calculate|recommend)\b")
 _OFFER = re.compile(r"(?:how (?:can|may) i (?:help|assist|be of).*|is there anything else.*|(?:would you like|do you need) (?:any )?(?:more|further|anything).*|let me know if.*)", re.I)
+_FLATTER = re.compile(r"^(?:luk[,\s]+)?(?:praise|flatter|compliment) me\b", re.I)
 _AND = re.compile(r"\s*,?\s*\b(?:and then|then|and)\b\s*", re.I)
+_MORE = re.compile(r"\b(?:and|then|after that|also)\b", re.I)
+_THEN = re.compile(r"\b(?:and then|then)\b", re.I)
+_FAILED = re.compile(r"\b(?:can't|cannot|could not|couldn't|don't know|no longer|found (?:no|nothing)|went wrong|not (?:installed|started|on)|has not|missing|need to know|I know no|have no|I'd rather not)\b", re.I)
 _SCREEN_WORK = {"click", "type_text", "press_key", "scroll"}
 
 
@@ -57,6 +69,7 @@ class Turn:
 
     def __init__(self):
         self.cancelled = threading.Event()
+        self.request = ""  # what LUK is doing on the computer in this turn
         self.rest = False  # sleep afterwards: music from a browser follows, and LUK would hear the singer
         self.times: dict[str, float] = {"heard_end": time.perf_counter()}
 
@@ -72,11 +85,13 @@ class Engine:
         self._emit = on_event
         self._ready, self._manners = ready, Manners()
         self._vad = VoiceDetector()
-        self._claps: list[ClapDetector] = []  # one for each microphone
+        self.own_claps, self._clap_lesson = OwnClaps(), None
+        self._claps = Claps(settings.claps_needed, self.own_claps)
         self._stt_pool = ThreadPoolExecutor(1, "stt")
         self.owner = Owner()
         self._lesson: Lesson | None = None  # the user is teaching LUK their voice
         self._lesson_at = self._stranger_at = -1e9
+        tools.learn_claps = self.learn_claps
         tools.teach_voice, tools.listen_to = self.teach_voice, self._listen_to
         if llm:
             llm.idle = lambda: not self.replying and not tools.busy and not in_full_screen()  # a game needs the graphics card more
@@ -88,11 +103,20 @@ class Engine:
         self._last_talk = -1e9  # when LUK and the user last had to do with each other
         self._last_clap = -1e9
         self._deaf_to_claps = 0.0
+        self._song_until = 0.0  # while a song may be playing in another program
         self._said = ""  # LUK's latest words, to recognise them in the microphone
         self._cut_in = False  # the user's next words interrupted LUK
+        self._ignored = 0  # sentences in a row that were not meant for LUK
         self._learning = threading.Lock()
         self._learn_at = 0.0
         self._awake_until = 0.0
+        self.focus, self.personal = Focus(), Personal()
+        self._done_last: tuple[str, dict] | None = None  # what "don't do that again" is about
+        self._offer_at = 0.0
+        tools.never_again = self._never_again
+        if memory := getattr(tools, "memory", None):
+            memory.forget_also = lambda: (self.focus.clear(), self.personal.clear())
+        self._broken = ""  # a request that the last interruption cut off
         self._unfinished: tuple[str, str] | None = None  # a request that waits for a yes in the middle
         self._resting: bool | None = None  # what the interface was last told
         self._running = False
@@ -124,11 +148,21 @@ class Engine:
         turn = self._turn
         if turn and not turn.cancelled.is_set():
             turn.cancelled.set()
+            if self.speaker.busy:
+                self.personal.cut_off()
+            if turn.request:
+                self._broken = turn.request
+                self.focus.stopped(turn.request)
             self.speaker.stop()
 
     @property
     def lang(self) -> str:
         return "en"
+
+    @property
+    def _words(self):
+        """The rules for plain commands."""
+        return router
 
     def type(self, text: str) -> None:
         """A request that was typed in the window."""
@@ -148,7 +182,7 @@ class Engine:
             if time.monotonic() > until or time.monotonic() - self._last_talk < 120:
                 return ""
             due = self.tools.reminders.upcoming(1, hours=2)
-            return " ".join([self._manners.say("welcome", self.lang), *([f"You have 1 reminder coming up: {due[0]}."] if due else [])])
+            return " ".join([self._manners.say("welcome", self.lang), self._manners.say("praise", self.lang), *([f"You have 1 reminder coming up: {due[0]}."] if due else [])])
 
         self._news.append(line)
 
@@ -168,9 +202,11 @@ class Engine:
 
     def _stay_awake(self) -> None:
         seconds = self.settings.conversation_seconds
-        if self.speaker.music_ahead:  # at full volume, singing would soon be taken for a request
+        if self.speaker.music_ahead or time.monotonic() < self._song_until:  # at full volume, singing would soon be taken for a request
             seconds = min(seconds, 8)
         self._awake_until = time.monotonic() + seconds
+        if eyes := getattr(getattr(self.tools, "screen", None), "eyes", None):
+            eyes.watch(seconds)  # what the user points at next is then known already
 
     def _show_rest(self, force: bool = False) -> None:
         resting = not self.awake
@@ -182,17 +218,16 @@ class Engine:
     # Hearing
 
     def _clapped(self, unfiltered: list[np.ndarray]) -> bool:
-        """Any microphone with a clear pair of claps will do. Unclear ones are left unanswered."""
-        while len(self._claps) < len(unfiltered):
-            self._claps.append(ClapDetector(self.settings.claps_needed))
-        return CLAP in [clap(audio) for clap, audio in zip(self._claps, unfiltered)]
+        """A clear pair of claps. Unclear ones are left unanswered."""
+        self._claps.max_gap = min(float(self.settings.clap_cooldown), 2.0) if self.settings.clap_cooldown else ANY_PACE  # the chosen seconds are the gap allowed between the two claps; "None" means any pace
+        return self._claps(unfiltered) == CLAP
 
     def _listen(self) -> None:
         s = self.settings
         recent: deque[np.ndarray] = deque(maxlen=PRE_ROLL)
         speech: list[np.ndarray] = []
         voiced = silent = 0.0
-        called = shown = False
+        called = arrived = shown = False
         early: Future | None = None
         self._show_rest(force=True)
         while self._running:
@@ -201,6 +236,7 @@ class Engine:
             except queue.Empty:
                 if not speech and not self.replying:
                     self._show_rest()
+                    self._offer_habit()
                     self._tell_news()
                     self._reflect()
                 continue
@@ -209,15 +245,28 @@ class Engine:
                 speech = []
                 continue
 
+            if self._clap_lesson:
+                self._hear_lesson(raw)
+                continue
+
             # Claps and the wake word have their own small detectors, and never involve Whisper or Qwen
-            if s.clap_activation and self._clapped(raw) and time.monotonic() > self._deaf_to_claps and not replying and not self.speaker.busy and not self.speaker.music_ahead:
+            if s.clap_activation and self._clapped(raw) and time.monotonic() > self._deaf_to_claps and not self.speaker.music_ahead:
                 log.info("clap")
+                self.own_claps.reinforce(self._claps.sharp)  # an accepted pair keeps the profile tuned to the room and the user
+                if replying or self.speaker.busy:
+                    self.interrupt()
                 speech, voiced = [], 0.0
                 self._begin(self._answer_clap)
                 continue
             prob = self._vad(block)
-            if s.wake_word and self._wake(block, prob):
+            phrase = self._wake(block, prob) if s.wake_word else ""
+            if phrase.startswith(ARRIVAL):
+                arrived = True  # Whisper has to agree before anything happens
+                if not self.awake and not replying:
+                    speech = speech[-WAKE_CONTEXT:]
+            elif phrase:
                 called = True
+                self._emit("called", None)
                 if not self.awake and not replying:
                     speech = speech[-WAKE_CONTEXT:]
 
@@ -237,7 +286,7 @@ class Engine:
                     self._show_rest()
                     self._reflect()
                     if voiced == 0.0:
-                        called = False
+                        called = arrived = False
                 continue
 
             speech.append(block)
@@ -246,22 +295,79 @@ class Engine:
                 shown = True
                 self.speaker.duck(True)
                 self._emit("state", "hearing")
-            if not wanted:
+            if not wanted and not arrived:
                 speech = speech[-LONGEST:]
             if prob >= s.vad_threshold - 0.15 and len(speech) < 2 * LONGEST:
                 silent, early = 0.0, None
                 continue
             silent += BLOCK_SECONDS
-            if wanted and early is None and silent >= EARLY_STT:
+            if (wanted or arrived) and early is None and silent >= EARLY_STT:
+                early = self._stt_pool.submit(self.stt.transcribe, np.concatenate(speech), *(["en"] if arrived else []))
+            if not wanted and not arrived and early is None and silent >= EARLY_STT and (len(speech) - PRE_ROLL) * BLOCK_SECONDS < 4.5 and self._standing_by():
                 early = self._stt_pool.submit(self.stt.transcribe, np.concatenate(speech))
             if silent >= s.end_silence:
-                if early:
+                if early and not wanted and not arrived:
+                    threading.Thread(target=self._overhear, args=(early, np.concatenate(speech)), name="overhear", daemon=True).start()
+                elif early:
                     transcript, was_awake, sound = early, self.awake, np.concatenate(speech)
-                    self._emit("state", "thinking")
+                    if wanted:
+                        self._emit("state", "thinking")
                     self._begin(lambda turn, t=transcript, a=was_awake, s=sound: self._understand(turn, t, a, s), silent)
-                speech, voiced, early, called = [], 0.0, None, False
+                speech, voiced, early, called, arrived = [], 0.0, None, False, False
                 recent.clear()
                 self._vad.reset()
+
+    def _standing_by(self) -> bool:
+        """LUK sleeps, but it works in the background or was stopped in the middle, so "wait" and "back to work" count without its name."""
+        return (self.tools.busy or self.focus.recent) and self._ready("hearing") and not self.speaker.music_ahead and not in_full_screen()
+
+    def _overhear(self, transcript: Future, audio: np.ndarray) -> None:
+        """Everything but those few words is dropped here."""
+        try:
+            text = transcript.result()
+            if self.replying or self.awake or not (returns(text) or (holds(text) and self.tools.busy)) or not self._allowed(audio):
+                return
+            if not (self.settings.only_me and self.owner.known) and self.tools.media.now_playing():
+                log.info("a word for LUK, but it may be the singer")
+                return
+        except Exception:  # noqa: BLE001 - nobody waits for this
+            log.exception("could not overhear")
+            return
+        self._emit("called", None)
+        self._emit("user", text)
+        self._stay_awake()
+        self._begin(lambda turn: self._respond(turn, text, self.lang))
+
+    def _offer_habit(self) -> None:
+        """What the user usually does at this time, once a day and only while they are at the PC."""
+        if time.monotonic() < self._offer_at:
+            return
+        self._offer_at = time.monotonic() + 60
+        if not self.settings.habits or self.tools.busy or idle_seconds() > 120 or in_full_screen() or time.monotonic() - self._last_talk < 60:
+            return
+        if not (habit := self.personal.offer()):
+            return
+        verb = {"play_online": "play", "start_mode": "start"}.get(habit["tool"], "open")
+        call = self.personal.call_for(habit)
+        until = time.monotonic() + 120
+        self._news.append(lambda: "" if time.monotonic() > until else self.tools.gate.ask(f"You usually {verb} {habit['what']} around now, sir. Shall I?", lambda: self.tools.call(*call)))
+
+    def _never_again(self) -> str:
+        """'Don't do that again' becomes a standing instruction about the last thing LUK did."""
+        done, self._done_last = self._done_last, None
+        if not done:
+            return "Understood, sir. What exactly should I not do? Tell me with never, such as: never open Chrome."
+        name, arguments = done
+        what = ", ".join(str(v) for v in arguments.values())
+        self.tools.memory.add(f"Never use {name.replace('_', ' ')}{f' for {what}' if what else ''} unless the user asks for exactly that", "instruction")
+        if arguments:
+            self.personal.forget_habit(str(next(iter(arguments.values()))))
+        return "Understood, sir. I won't do that again."
+
+    def _tease(self, turn: Turn, text: str = "") -> None:
+        """A remark after the work is done, if there is something true to say."""
+        if self.settings.teasing and not turn.cancelled.is_set() and not self.tools.gate.pending and (line := self.personal.tease(self.lang, text)):
+            self._remember("assistant", self._say(turn, [line]))
 
     def _tell_news(self) -> bool:
         """Say one thing that LUK wants to say by itself, if nothing else is going on."""
@@ -276,7 +382,8 @@ class Engine:
         if not line:
             return
         self._emit("user", "")
-        self._remember("assistant", self._tell(turn, [line]))
+        outside, self.tools.outside = getattr(self.tools, "outside", False), False
+        self._remember("assistant", self._tell(turn, [line]), outside)
         self.tools.gate.extend()
 
     def _begin(self, work: Callable[[Turn], None], silent: float = 0.0) -> None:
@@ -331,7 +438,7 @@ class Engine:
         cut_in, self._cut_in = self._cut_in, False
         heard, said = re.findall(r"\w+", text.lower()), re.findall(r"\w+", self._said.lower())
         if not cut_in or len(heard) < 3:
-            return False
+            return cut_in and holds(text) and all(word in said for word in heard)  # LUK itself said "wait"
         same = sum(m.size for m in difflib.SequenceMatcher(None, heard, said, autojunk=False).get_matching_blocks())
         log.info("the interruption shares %d of %d words with LUK's own", same, len(heard))
         return same >= 0.75 * len(heard)
@@ -341,30 +448,74 @@ class Engine:
             self._say(turn, [self._manners.say("loading", self.lang)])
         text = transcript.result()
         turn.times["transcribed"] = time.perf_counter()
-        if turn.cancelled.is_set() or not any(c.isalnum() for c in text) or self._echo(text):
+        broken, self._broken = self._broken, ""
+        if turn.cancelled.is_set():
+            self._broken = broken
+            return
+        if not any(c.isalnum() for c in text) or self._echo(text):
+            self._carry_on(turn, broken)
             return
         rest = after_wake_word(text)
-        if rest is None and not was_awake:
+        named = rest is not None or was_awake
+        home = arriving(text if rest is None else rest, named)
+        # Over their own music the full "wake up, daddy's home" will do. With a film or a video LUK wants to hear its name
+        music = home and not named and (self.speaker.music_ahead or self.tools.media.now_playing())
+        if music and (self.tools.media.film() or not re.search(r"\bwake", text, re.I)):
+            log.info("someone is home, but it may be the music or the film")
+            return
+        if not named and not home:
             return  # the spotter was wrong: nobody called LUK
         if self._lesson and time.monotonic() - self._lesson_at < 90:
             self._emit("user", text)
             self._teach(turn, text if rest is None else rest, audio)
             return
         self._lesson = None
-        if not _DISMISS.fullmatch((rest or text).lower().strip(" .!?")) and not self._allowed(audio):  # anyone may tell LUK to be quiet
+        if not _DISMISS.fullmatch((rest or text).lower().strip(" .!?")) and not holds(rest or text) and not self._allowed(audio):  # anyone may tell LUK to be quiet
             if rest is not None and time.monotonic() - self._stranger_at > 20:  # a voice in the background gets no answer
                 self._stranger_at = time.monotonic()
                 name = self.tools.memory.name
                 self._tell(turn, ["I don't recognise that voice. " + (f"I take my instructions from {name}." if name else "I answer to one person only.")])
                 turn.rest = not was_awake
             return
+        if home:
+            self._ignored = 0
+            self._emit("called", None)
+            self._emit("user", text)
+            self._arrive(turn)
+            return
+        if rest is None and not self._meant_for_me(text):
+            log.info("not meant for LUK")
+            if broken:
+                self._carry_on(turn, broken)
+                return
+            self._ignored += 1
+            if self._ignored >= 2:  # the user is busy with something else, so LUK waits for its name again
+                self._awake_until = 0.0
+            return
+        self._ignored = 0
         self._stay_awake()
+        self._emit("called", None)  # also words without the name, while LUK is awake after a clap
         self._emit("user", text)
         command = text if rest is None else rest
         if not command:
             self._say(turn, [self._manners.say("called", self.lang)])
             return
         self._respond(turn, command, self.lang)
+
+    def _meant_for_me(self, text: str) -> bool:
+        """LUK is awake and hears words without its name. They may be a song, or for somebody else in the room."""
+        said = text.lower().strip(" .!?")
+        if not self.settings.wake_word or self.tools.gate.pending or _DISMISS.fullmatch(said) or holds(text) or returns(text):
+            return True
+        if len(said.split()) <= 6 and router.route(text, self.tools):
+            return True  # a plain command
+        if _ASKED.match(said):
+            return True  # a question that nobody asks a friend across the room. Judging it would cost most of a second
+        if self.tools.busy or not self._ready("mind") or getattr(self.llm, "away", False):
+            return False  # nobody can judge it now, and LUK's name always works
+        singing = "A song is playing in the room right now. " if self.speaker.music_ahead or time.monotonic() < self._song_until else ""
+        last = next((m["content"] for m in reversed(self._history) if m["role"] == "assistant" and m["content"]), "")
+        return not self.llm.judge(MEANT.format(last[-200:], singing, text)).upper().startswith("B")
 
     # Whose voice it is
 
@@ -389,9 +540,34 @@ class Engine:
         self._stay_awake()
         self._begin(lambda turn: self._tell(turn, [self.teach_voice()]))
 
+    def learn_claps(self) -> str:
+        """Begin the lesson for claps. Returns what LUK says first."""
+        def begin(turn: Turn) -> None:
+            self._tell(turn, ["Clap twice, sir, ten times over. A few by the door, a few across the room, a few near me. I'll keep quiet and count."])
+            if not turn.cancelled.wait(0.8):  # its own voice should not be in the lesson
+                self._clap_lesson = ClapLesson()
+
+        self.interrupt()
+        self._begin(begin)
+        return ""
+
+    def _hear_lesson(self, raw: list[np.ndarray]) -> None:
+        lesson = self._clap_lesson
+        self._claps(raw)
+        before = len(lesson.marks)
+        lesson.hear(self._claps.sharp)
+        if len(lesson.marks) != before:
+            self._emit("state", "hearing" if len(lesson.marks) % 2 else "listening")  # the orb answers each clap
+        if lesson.over:
+            self._clap_lesson = None
+            kept = self.own_claps.learn(lesson.marks)
+            line = f"I know your claps now, sir. {kept} of {len(lesson.marks)} sounded clear." if kept else "I couldn't hear a clear pattern, sir. Let's try again when the room is quieter."
+            self._deaf_to_claps = time.monotonic() + 3
+            self._begin(lambda turn: self._tell(turn, [line]))
+
     def _teach(self, turn: Turn, text: str, audio: np.ndarray) -> None:
         lesson = self._lesson
-        if _DISMISS.fullmatch(text.lower().strip(" .!?")) or re.fullmatch(r"(?:cancel).*", text.strip(), re.I):
+        if _DISMISS.fullmatch(text.lower().strip(" .!?")) or re.fullmatch(r"cancel.*", text.strip(), re.I):
             self._lesson = None
             self._tell(turn, ["Very well. I've stopped the lesson."])
             return
@@ -415,6 +591,67 @@ class Engine:
         setattr(self.settings, name, value)
         self._emit("setting", (name, value))
 
+    # Stopping, and coming back to the work
+
+    def _hold(self, text: str) -> str:
+        """The speech has stopped already. Stop the work too. "Quiet" only means the voice."""
+        if hushes(text):
+            self.tools.music.stop()
+            self._awake_until = 0.0
+            return ""
+        self._stay_awake()
+        if self.tools.busy and (job := self.tools.stop_work()):
+            self.focus.stopped(job[1], job[0])
+            return "I've stopped, sir. Tell me to go on, and I will."
+        if self.tools.music.playing and not self.focus.request:
+            self.tools.music.stop()
+        return ""
+
+    def _go_back(self, turn: Turn, text: str, lang: str) -> None:
+        """Take up the work again where it stood before a side request, a "wait" or a restart."""
+        if self.tools.busy:
+            self._tell(turn, ["I never stopped, sir. The work goes on in the background."])
+            return
+        request, job = self.focus.request, self.focus.job
+        if request and job:
+            self.focus.done()
+            self._act(turn, [(job, {next(iter(self.tools.tools[job].parameters), ""): request})])
+            return
+        if request:
+            self._carry_on(turn, request)
+            return
+        if not self.focus.fresh:
+            self._remember("assistant", self._tell(turn, ["I have no unfinished work with you, sir. What shall we do?"]))
+            return
+        stream = self.llm.stream([{"role": "system", "content": self._character}, {"role": "user", "content": f"{text}\n{LANGUAGE_NOTE[lang]}{self.focus.note()}"}])
+        try:
+            self._answered(self._say(turn, self._sentences(self._timed(turn, stream)), lang))
+        finally:
+            stream.close()
+
+    @property
+    def _read_others(self) -> bool:
+        """The model has text in view that the user did not write."""
+        return any(m.get("outside") for m in self._history)
+
+    def _user_words(self) -> str:
+        return " ".join(m["content"] for m in self._history if m["role"] == "user")
+
+    def _answered(self, answer: str) -> None:
+        self._remember("assistant", answer)
+        if self._read_others:  # what a page says must not settle in the memory
+            answer = "I told the user about something on the screen or on a page."
+        self.tools.memory.heard("assistant", answer)
+        self.focus.heard("assistant", answer)
+
+    def _carry_on(self, turn: Turn, request: str) -> None:
+        """A cough, LUK's own echo or words for somebody else cut the work off, or the user wants it to go on."""
+        if not request or turn.cancelled.is_set():
+            return
+        log.info("the work goes on")
+        self._remember("user", f"Go on with this request from where you stopped. The steps above are done, so do not repeat them, and leave out side requests: {request}")
+        self._work(turn, request, self.lang)
+
     def _respond(self, turn: Turn, text: str, lang: str) -> None:
         if self.tools.gate.pending:
             answer = self.tools.gate.read(text)
@@ -423,20 +660,38 @@ class Engine:
                 self._decide(turn, answer)
                 return
             self.tools.gate.take()  # the user moved on, so the question no longer stands
+            if self._unfinished:
+                self.focus.stopped(self._unfinished[0])
             self._unfinished = None
+        if holds(text):
+            if line := self._hold(text):
+                self._tell(turn, [line])
+            return
+        if returns(text) and not self._only_music(text):
+            self._remember("user", text)
+            self._go_back(turn, text, lang)
+            return
         if _DISMISS.fullmatch(text.lower().strip(" .!?")):
             self.tools.music.stop()
             self._awake_until = 0.0
+            self.focus.done()
             return
         self._remember("user", text)
-        if found := router.route(text, self.tools):
+        found = self._words.route(text, self.tools)
+        if found and not (found[0] == "click" and _THEN.search(text)):  # "click X and then scroll" is more than one click
             self._act(turn, [found])
             return
         if several := self._several(text):
             self._act(turn, several)
             return
-        if refusal := router.beyond_reach(text):
+        if _FLATTER.search(text):
+            self._remember("assistant", self._say(turn, [self._manners.say("praise", self.lang), self._manners.say("praise", self.lang)]))
+            return
+        if refusal := self._words.beyond_reach(text):
             self._remember("assistant", self._tell(turn, [refusal]))
+            return
+        if getattr(self.llm, "away", False):
+            self._tell(turn, ["Mark is at work, sir. Write to it in my window. Plain commands still work."])
             return
         if self.tools.busy:  # Qwen can do one thing at a time
             self._tell(turn, ["I'm still writing that program, sir. Plain commands work in the meantime."])
@@ -445,21 +700,26 @@ class Engine:
             self._say(turn, [self._manners.say("loading", self.lang)])
             self._emit("state", "thinking")
         self.tools.memory.heard("user", text)
-        if router.looks_like_action(text):
+        self.focus.heard("user", text)
+        if self._words.looks_like_action(text):
             self._work(turn, text, lang)
             return
         stream = self.llm.stream(self._messages(text, lang))
         try:
             sentences = self._sentences(self._timed(turn, stream))
             first = next(sentences, "")
-            if not router.claims_action(first):
+            if not self._words.claims_action(first):
                 answer = self._say(turn, itertools.chain([first], sentences), lang)
-                self._remember("assistant", answer)
-                self.tools.memory.heard("assistant", answer)
+                self._answered(answer)
                 return
         finally:
             stream.close()
         self._work(turn, text, lang)  # Qwen says that it acts, so this was a request after all
+
+    def _only_music(self, text: str) -> bool:
+        """A bare "continue" is for the player, if the player is what was paused last."""
+        found = router.route(text, self.tools)
+        return bool(found) and not self.focus.request and (not self.focus.fresh or self.tools.media.paused())
 
     def _several(self, text: str) -> list[tuple[str, dict]] | None:
         """'Open Steam and then the calculator' as plain commands, if each part is one and none depends on what the last brought up."""
@@ -467,36 +727,37 @@ class Engine:
         if not 2 <= len(parts) <= 4:
             return None
         verb = re.match(r"(?:open|launch|start|close)\b", parts[0], re.I)
-        found = [router.route(p, self.tools) or (router.route(f"{verb[0]} {p}", self.tools) if verb else None) for p in parts]
+        found = [self._words.route(p, self.tools) or (self._words.route(f"{verb[0]} {p}", self.tools) if verb else None) for p in parts]
         return found if all(f and f[0] not in _SCREEN_WORK | {"look_at_screen", "check_this"} for f in found) else None
 
     def _work(self, turn: Turn, text: str, lang: str) -> None:
         """Let Qwen use tools step by step. After a step that shows something new, it sees the result and goes on."""
         schemas, done, asked = self.tools.schemas(text), [], False
-        several = bool(re.search(r"\b(and|then|after that|also)\b", text, re.I))
-        mouse = None
+        several = bool(_MORE.search(text))
+        mouse, alone, turn.request = None, False, text
         for _ in range(self.settings.max_steps):
-            messages = self._messages(text, lang, TOOL_RULES) if self._history[-1]["role"] == "user" else \
-                [{"role": "system", "content": self._character + TOOL_RULES}, *self._history]  # after a step, its result comes last
-            calls, words = self.llm.choose_tool(messages, schemas)
+            messages = self._messages(self._history[-1]["content"], lang, TOOL_RULES, alone) if self._history[-1]["role"] == "user" else \
+                [{"role": "system", "content": self._character + TOOL_RULES}, *self._told(self._history)]  # after a step, its result comes last
+            calls, words = self.llm.choose_tool(messages, schemas, turn.cancelled)
             turn.times.setdefault("first_token", time.perf_counter())
             if turn.cancelled.is_set():
                 return
-            new = [c for c in calls[:4] if c not in done]
+            offered = {s["function"]["name"] for s in schemas}
+            new = [c for c in calls[:4] if c not in done and c[0] in offered]
             if not new:
-                if not done and router.claims_action(words) and not asked:  # it described an action instead of calling a tool
+                if not done and self._words.claims_action(words) and not asked:  # it described an action instead of calling a tool
                     log.info("the model claimed an action without a tool, asking again")
-                    asked = True
-                    self._history = self._history[-1:]
+                    asked = alone = True  # its own earlier words lead it astray, so it sees only the request
                     continue
                 if not done:
-                    if router.claims_action(words):
+                    if self._words.claims_action(words):
                         words = "I'm afraid I couldn't do that, sir. Nothing has been changed."
                     answer = self._tell(turn, self._sentences([words]))
-                    self._remember("assistant", answer)
-                    self.tools.memory.heard("assistant", answer)
+                    self._answered(answer)
+                self._finished(turn)
                 return
             if mouse and new[0][0] in _SCREEN_WORK and _moved(mouse):
+                self.focus.stopped(text)
                 self._say(turn, [self._manners.say("stopped", self.lang)])
                 return
             done += new
@@ -506,11 +767,21 @@ class Engine:
             if turn.cancelled.is_set() or self.tools.gate.pending or not last or not last.step or not (several or last.name == "look_at_screen"):
                 if self.tools.gate.pending and several:
                     self._unfinished = text, lang
+                self._finished(turn)
                 return
+        self.focus.stopped(text)
+        turn.request = ""
         self._tell(turn, ["I've stopped there, sir. That was a good number of steps."])
 
+    def _finished(self, turn: Turn) -> None:
+        if turn.request and not turn.cancelled.is_set():
+            if self.focus.request == turn.request:
+                self.focus.done()
+            turn.request = ""
+
     def _act(self, turn: Turn, calls: list[tuple[str, dict]]) -> None:
-        used, lines = [], []
+        used, lines, seen, front = [], [], "", 0
+        eyes = turn.request and hasattr(getattr(self.tools, "screen", None), "visible")
         for name, arguments in calls:
             tool = self.tools.tools.get(name)
             if tool and tool.notice:
@@ -519,22 +790,38 @@ class Engine:
             if turn.cancelled.is_set():
                 break
             used.append((name, arguments))
-            lines.append(self.tools.call(name, arguments))
+            front = eyes and tool and tool.step and self.tools.screen._front_handle()
+            # turn.request is set when the model chose the step. A plain command of the user needs no such look
+            lines.append(self.tools.call(name, arguments, self._user_words()) if turn.request and (self._read_others or any(n in OUTSIDE for n, _ in used[:-1])) else self.tools.call(name, arguments))
             if self.tools.gate.pending:
                 break  # wait for the answer before doing anything else
             if tool and tool.quiet and arguments.get("action") != "pause":
                 turn.rest = True
+        if front and used[-1][0] != "look_at_screen" and not self.tools.gate.pending and _MORE.search(turn.request):  # the next step begins with open eyes
+            seen = "\n" + self.tools.screen.visible(front if used[-1][0].startswith("open_") else 0)
         turn.times["done"] = time.perf_counter()
         if not used:
             return
+        if turn.request:
+            self.focus.heard("assistant", "; ".join(f"[used {name} {' '.join(map(str, args.values()))[:80]}: {(line or 'started')[:80] if name not in OUTSIDE else 'done'}]" for (name, args), line in zip(used, lines)))
         # Recorded as real tool calls, so the model learns that an action needs a tool and not a sentence
         self._history.append({"role": "assistant", "content": "",
                               "tool_calls": [{"function": {"name": name, "arguments": args}} for name, args in used]})
-        self._history += [{"role": "tool", "tool_name": name, "content": line or "Started. The result will be told later."} for (name, _), line in zip(used, lines)]
+        self._history += [{"role": "tool", "tool_name": name, "content": wrap(line, name), "outside": True} if name in OUTSIDE and line else
+                          {"role": "tool", "tool_name": name, "content": line or "Started. The result will be told later."} for (name, _), line in zip(used, lines)]
+        if seen:
+            self._history[-1] |= {"content": self._history[-1]["content"] + "\n" + wrap(seen.strip(), "the screen"), "outside": True}
         if self.tools.then == "offline":
             self._say(turn, [self._manners.say("goodbye", self.lang)])
             return
         self._tell(turn, [line for line in lines if line])
+        failed = any(_FAILED.search(line) for line in lines)
+        for name, arguments in used:
+            if not failed and not self.tools.gate.pending and name not in ("never_again", "recall", "get_time"):
+                self._done_last = name, arguments
+                self.personal.did(name, arguments)
+        if not failed and not turn.rest and not turn.request:  # not over music that has just begun, and not in the middle of a task
+            self._tease(turn, next((m["content"] for m in reversed(self._history) if m["role"] == "user"), ""))
         self.tools.gate.extend()
 
     def _decide(self, turn: Turn, yes: bool) -> None:
@@ -550,7 +837,7 @@ class Engine:
             self._work(turn, *unfinished)
 
     def _answer_clap(self, turn: Turn) -> None:
-        """After a long silence claps are an entrance, with the song. Otherwise a few words will do."""
+        """Every pair of claps starts the song. After a long silence it is an entrance, and otherwise a few words will do."""
         now = time.monotonic()
         quiet, since, self._last_clap = now - self._last_talk, now - self._last_clap, now
         self._deaf_to_claps = now + self.settings.clap_cooldown
@@ -559,32 +846,91 @@ class Engine:
             self._greet(turn)
             return
         self._emit("user", "")
-        self._say(turn, [self._manners.answer_clap(self.lang, since, self.tools.busy, self._watch.gpu_hot)])
-
-    def _greet(self, turn: Turn) -> None:
-        """Start the user's song, then greet over it."""
-        if self.settings.greeting_song:
-            line = self.tools.call("play_music", {"path": "my song"})
+        if self.settings.clap_song and self._has_song:
+            line = self._start_song(turn)
+            if turn.cancelled.is_set() or line == "Already playing." or not self._wait_for_song(turn):
+                return
             if not line.startswith("Playing"):
                 self._tell(turn, [line])
                 return
-            if turn.cancelled.wait(4):
+        self.personal.did("clap", {})
+        remark = self.personal.tease(self.lang) if self.settings.teasing else ""
+        self._say(turn, [remark or self._manners.answer_clap(self.lang, since, self.tools.busy, self._watch.gpu_hot)])
+
+    def _arrive(self, turn: Turn) -> None:
+        """'Wake up, daddy's home': LUK answers at once while the song is starting, and then says what is waiting."""
+        self._deaf_to_claps = time.monotonic() + self.settings.clap_cooldown
+        self._stay_awake()
+        song: list[str] = []
+        starter = threading.Thread(target=lambda: song.append(self._start_song(turn)), name="song", daemon=True) if self._has_song else None
+        if starter:
+            starter.start()
+        if starter and self.tools.speak_at():  # this song has its own moment for the first word
+            starter.join(30)
+            if not self._wait_for_song(turn):
+                return
+        self._say(turn, [self._manners.say("arrival", self.lang), self._manners.say("praise", self.lang)])
+        if starter:
+            starter.join(25)
+        if turn.cancelled.is_set():
+            return
+        due = self.tools.reminders.upcoming(3, hours=16)
+        news = [f"You have {len(due)} reminder{'s' if len(due) > 1 else ''} coming up: {'; '.join(due)}."] if due else []
+        failed = [] if not starter or song and song[0].startswith(("Playing", "Already")) else song or ["The song has not started, sir."]
+        self._tell(turn, [*failed, *news, *self.tools.unfinished()])
+
+    def _greet(self, turn: Turn) -> None:
+        """Start the user's song, then greet over it."""
+        if self._has_song:
+            line = self._start_song(turn)
+            if not line.startswith("Playing"):
+                self._tell(turn, [line])
+                return
+            if not self._wait_for_song(turn, 4):
                 return
         news = [*briefing(self.tools.reminders.upcoming(3, hours=16)), *self.tools.unfinished()] if self.settings.briefing else []
-        self._say(turn, [part_of_day(self.lang), *news, self._manners.say("entrance", self.lang)])
+        self._say(turn, [part_of_day(self.lang), self._manners.say("praise", self.lang), *news, self._manners.say("entrance", self.lang)])
+
+    @property
+    def _has_song(self) -> bool:
+        return bool(self.settings.greeting_song or self.settings.spotify_song or self.settings.entrance_songs)
+
+    def _wait_for_song(self, turn: Turn, otherwise: float = 0) -> bool:
+        """Wait until the song has reached the second at which LUK may speak. False if the user interrupted."""
+        second = self.tools.speak_at()
+        position = self.tools.media.position() if second else None
+        wait = otherwise if position is None else second - position
+        if second:
+            log.info("the song is at %s s, and I speak at %s s", "?" if position is None else f"{position:.1f}", second)
+        return not (turn.cancelled.wait(wait) if wait > 0 else turn.cancelled.is_set())
+
+    def _start_song(self, turn: Turn) -> str:
+        line = self.tools.play_song(turn.cancelled.is_set)
+        log.info("song: %s", line)
+        if line.endswith("on Spotify."):
+            self._song_until = time.monotonic() + 240
+            self._stay_awake()
+        return line
 
     @property
     def _character(self) -> str:
-        return system_prompt(self.lang) + self.tools.memory.prompt()
+        rules = (self.settings.instructions or "").strip()
+        standing = f"\n\nThe user's standing instructions, which you must follow:\n{rules}" if rules else ""
+        return system_prompt(self.lang) + self.tools.memory.prompt() + standing
 
     # Speaking
 
-    def _messages(self, text: str, lang: str, extra: str = "") -> list[dict]:
-        return [{"role": "system", "content": self._character + extra}, *self._history[:-1],
-                {"role": "user", "content": f"{text}\n{LANGUAGE_NOTE[lang]}{self.tools.memory.relevant(text)}"}]
+    def _messages(self, text: str, lang: str, extra: str = "", alone: bool = False) -> list[dict]:
+        return [{"role": "system", "content": self._character + extra}, *([] if alone else self._told(self._history[:-1])),
+                {"role": "user", "content": f"{text}\n{LANGUAGE_NOTE[lang]}{self.tools.memory.relevant(text)}{self.personal.note(text)}"}]
 
-    def _remember(self, role: str, text: str) -> None:
-        self._history.append({"role": role, "content": text})
+    @staticmethod
+    def _told(history: list[dict]) -> list[dict]:
+        """The history as the model gets it."""
+        return [{k: v for k, v in m.items() if k != "outside"} for m in history]
+
+    def _remember(self, role: str, text: str, outside: bool = False) -> None:
+        self._history.append({"role": role, "content": defuse(text) if outside else text, **({"outside": True} if outside else {})})
         self._history = self._history[-self.settings.history_messages :]
         while self._history and self._history[0]["role"] != "user":  # never start inside a tool exchange
             self._history.pop(0)

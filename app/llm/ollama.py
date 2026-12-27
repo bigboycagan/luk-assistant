@@ -11,16 +11,44 @@ class OllamaError(RuntimeError):
     pass
 
 
+class Stopped(Exception):
+    """The user stopped the work."""
+
+
 class OllamaChat:
     def __init__(self, url: str, model: str, num_ctx: int, num_gpu: int, temperature: float, max_tokens: int):
         self._client = httpx.Client(base_url=url, timeout=httpx.Timeout(120, connect=3))
         self._model = model
         # num_ctx and num_gpu have to be the same in every call: a change makes Ollama reload the model
+        self._writing = threading.Event()
         self._quiet: set[threading.Event] = set()  # stops the answers that nobody waits for
+        self.away = False  # Mark has the graphics card, and a request here would push it out
+        self.holder = "Mark"  # who has it: "Mark" or "Focus"
+        self.called: Callable[[], bool] = lambda: False  # asks a Mark that only waits to give the card back
         self.idle: Callable[[], bool] = lambda: True  # the engine says when nobody is talking
         self._options = {"num_ctx": num_ctx, "num_gpu": num_gpu, "temperature": temperature, "num_predict": max_tokens}
 
+    def step_aside(self) -> None:
+        """Leave the graphics card to Mark until come_back()."""
+        self.away = True
+        self.give_way()
+        self.stop_writing()
+        self.unload()
+        until = time.monotonic() + 20
+        while time.monotonic() < until:  # Ollama answers before the memory is free
+            loaded = self._client.get("/api/ps", timeout=5).json().get("models") or []
+            if not any(m.get("model") == self._model or m.get("name") == self._model for m in loaded):
+                time.sleep(1)
+                return
+            time.sleep(0.3)
+
+    def come_back(self) -> None:
+        self.away = False
+        self.warm_up("You are LUK.")
+
     def _body(self, messages: list[dict], **extra) -> dict:
+        if self.away and not self.called():
+            raise OllamaError("Focus is at work, sir. I need a moment." if self.holder == "Focus" else "Mark is at work, sir. Write to it in my window. Plain commands still work.")
         return {"model": self._model, "messages": messages, "think": False, "keep_alive": -1,
                 "options": self._options, **extra}
 
@@ -44,6 +72,12 @@ class OllamaChat:
             raise OllamaError(f"Ollama has no model named {self._model}. Check llm_model in settings.json.")
         response.raise_for_status()
 
+    def read(self, messages: list[dict], tools: list[dict]) -> None:
+        """Let the model read this ahead, so that an answer that begins the same way starts sooner."""
+        body = self._body(messages, tools=tools, stream=False)
+        body["options"] = {**self._options, "num_predict": 1}
+        self._client.post("/api/chat", json=body)
+
     def stream(self, messages: list[dict]) -> Iterator[str]:
         """Yield text as it is generated. Closing the generator stops the model."""
         with self._client.stream("POST", "/api/chat", json=self._body(messages, stream=True)) as response:
@@ -56,14 +90,26 @@ class OllamaChat:
                 if text := data.get("message", {}).get("content"):
                     yield text
 
-    def choose_tool(self, messages: list[dict], tools: list[dict]) -> tuple[list[tuple[str, dict]], str]:
-        """Return the tool calls the model wants, or its answer in words. It runs nothing itself."""
-        response = self._client.post("/api/chat", json=self._body(messages, tools=tools, stream=False))
-        if response.status_code != 200:
-            raise OllamaError(response.text)
-        message = response.json()["message"]
-        calls = [(c["function"]["name"], c["function"].get("arguments") or {}) for c in message.get("tool_calls") or []]
-        return calls, message.get("content", "")
+    def choose_tool(self, messages: list[dict], tools: list[dict], stop: threading.Event | None = None) -> tuple[list[tuple[str, dict]], str]:
+        """Return the tool calls the model wants, or its answer in words. It runs nothing itself. stop ends it at the next word."""
+        calls, words = [], ""
+        with self._client.stream("POST", "/api/chat", json=self._body(messages, tools=tools, stream=True)) as response:
+            if response.status_code != 200:
+                raise OllamaError(response.read().decode("utf-8", "replace"))
+            for line in response.iter_lines():
+                if stop and stop.is_set():
+                    return [], ""  # closing the connection stops the model
+                data = json.loads(line)
+                if data.get("error"):
+                    raise OllamaError(data["error"])
+                message = data.get("message", {})
+                calls += [(c["function"]["name"], c["function"].get("arguments") or {}) for c in message.get("tool_calls") or []]
+                words += message.get("content") or ""
+        return calls, words
+
+    def judge(self, question: str) -> str:
+        """One letter about what was heard."""
+        return self._answer([{"role": "user", "content": question}], 2, 0.0)
 
     def ask(self, question: str, image: str | None = None, limit: int = 200) -> str:
         """One short answer outside the conversation. image is a base64 PNG."""
@@ -72,7 +118,14 @@ class OllamaChat:
 
     def write(self, rules: str, request: str, limit: int = 5000) -> str:
         """A long answer, such as a program."""
-        return self._answer([{"role": "system", "content": rules}, {"role": "user", "content": request}], limit, 0.2)
+        stop = self._writing = threading.Event()
+        text = self._answer([{"role": "system", "content": rules}, {"role": "user", "content": request}], limit, 0.2, stop)
+        if stop.is_set():
+            raise Stopped
+        return text
+
+    def stop_writing(self) -> None:
+        self._writing.set()
 
     def reflect(self, rules: str, text: str, schema: dict) -> str:
         """Work for a quiet moment. Returns '' as soon as give_way() is called."""
@@ -82,13 +135,15 @@ class OllamaChat:
         """Long work in the background. It gives way whenever the user speaks, and begins again afterwards."""
         while not cancelled.is_set():
             quiet = 0.0
-            while quiet < 1.5 and not cancelled.wait(0.25):  # a pause between two sentences is not the end of a conversation
+            while (quiet < 1.5 or self.away) and not cancelled.wait(0.25):  # a pause between two sentences is not the end of a conversation
                 quiet = quiet + 0.25 if self.idle() else 0.0
             if not cancelled.is_set() and (answer := self._aside(rules, text, limit, schema)):
                 return answer
         return ""
 
     def _aside(self, rules: str, text: str, limit: int, schema: dict | None) -> str:
+        if self.away:
+            return ""
         stop = threading.Event()
         self._quiet.add(stop)
         try:

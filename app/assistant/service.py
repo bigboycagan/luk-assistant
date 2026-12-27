@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 
 from app.configuration.settings import Settings, load, save
+from app.focus.agent import FocusAgent
 
 log = logging.getLogger("luk")
 
@@ -27,29 +28,32 @@ class Hearing:
     def load(self, settings: Settings, lang: str) -> None:
         self._there.clear()
         self._model = None
+        gc.collect()  # frees the GPU memory of the previous model
         try:
             from app.speech.stt import SpeechRecognizer
 
             name = settings.whisper_model
             self._model, self._error = SpeechRecognizer(name, lang, settings.whisper_device, settings.whisper_compute), None
+            self._model.names = lambda: list(settings.favourites)
         except Exception as error:
             self._error = error
             raise
         finally:
             self._there.set()
 
-    def transcribe(self, audio) -> str:
+    def transcribe(self, audio, lang: str | None = None) -> str:
         self._there.wait()
         if self._error:
             raise self._error
-        return self._model.transcribe(audio)
+        return self._model.transcribe(audio, lang)
 
 
 class Service:
     def __init__(self, send: Callable[[str, object], None]):
         self._send, self.settings = send, load()
-        self.engine = self.mic = self.speaker = self.llm = self.voice = None
+        self.engine = self.mic = self.speaker = self.llm = self.voice = self.desk = None
         self.hearing = Hearing()
+        self.focus = FocusAgent(self, lambda: self._send("focus", None))
         self.listening = True  # what the user wants. The microphone can still be missing
         self.mic_problem = ""
         self._connected: tuple = ()
@@ -85,11 +89,16 @@ class Service:
         from app.llm.ollama import OllamaChat
 
         s = self.settings
-        self.llm = OllamaChat(s.ollama_url, s.llm_model, s.num_ctx, s.num_gpu, s.temperature, s.max_tokens)
+        if s.llm_address:
+            from app.llm.api import ApiChat
+
+            self.llm = ApiChat(s.llm_address, s.llm_model, s.temperature, s.max_tokens)
+        else:
+            self.llm = OllamaChat(s.ollama_url, s.llm_model, s.num_ctx, s.num_gpu, s.temperature, s.max_tokens)
         self._mind.set()
         from app.assistant.persona import system_prompt
 
-        self.llm.warm_up(system_prompt(s.language))
+        self.llm.warm_up(system_prompt("en"))
         self._loaded("mind")
 
     def _load_core(self) -> None:
@@ -107,6 +116,7 @@ class Service:
         self.voice = Voice(s)
         self._mind.wait()
         self.engine = Engine(s, self.mic, self.speaker, self.hearing, self.llm, self.voice, Toolbox(s, self.speaker, self.llm), WakeWord(), self._send, self._ready)
+        self._set_desk()
         if self._closing.is_set():
             return
         try:
@@ -126,6 +136,16 @@ class Service:
         gc.freeze()
         self._check_sound()
         self.voice.prepare_lines(self.engine.lang, lambda: self.engine.replying or self.engine.awake)
+
+    def _set_desk(self) -> None:
+        """The place of the large model."""
+        from app.coworker.desk import Desk
+
+        tools = self.engine.tools
+        self.desk = tools.desk = Desk(self.settings, self.llm, lambda: self._send("coworker", None), lambda line: tools.announce(lambda: line))
+        focus, asked = self.focus, self.llm.called
+        self.desk.make_room = lambda: focus.leave(back=False)
+        self.llm.called = lambda: focus.leave() if focus.holds else asked()
 
     def _check_sound(self) -> None:
         """Say so if LUK cannot be heard, or cannot hear."""
@@ -223,6 +243,9 @@ class Service:
     def close(self, keep_mind: bool = False) -> None:
         """Stop listening first, then everything else. keep_mind leaves Qwen loaded for a restart."""
         self._closing.set()
+        self.focus.close()
+        if self.desk:
+            self.desk.close()
         if self.mic:
             self.mic.stop()
         if self.engine:

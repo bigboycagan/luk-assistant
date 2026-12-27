@@ -4,6 +4,7 @@ import re
 from app.tools import web
 from app.tools.files import AUDIO
 from app.tools.screen import KEYS
+from app.tools.media import unnamed
 from app.tools.toolbox import Toolbox
 
 _POLITE = re.compile(
@@ -37,10 +38,12 @@ _FIXED = [(re.compile(p), tool, args) for p, tool, args in (
     (r"(?:shut ?down|turn off|power off) " + _COMPUTER, "run_approved_command", {"command": "shut down"}),
     (r"(?:cancel|abort|stop) (?:the )?(?:shut ?down|restart)", "run_approved_command", {"command": "cancel shutdown"}),
     (r"shut ?down|(?:shut|turn|switch|power) (?:yourself |luke? )(?:down|off)|go offline|power down|quit|exit|goodbye for (?:now|today)|close yourself", "go_offline", {}),
+    (r"(?:open|start|launch|switch to|go to|bring up|show(?: me)?) focus|focus(?: mode)?", "open_focus", {}),
     (r"(?:restart|reboot) (?:yourself|luke?)", "restart_luk", {}),
     (r"good morning(?: to you)?(?: again)?|(?:start |run |begin )?(?:the |my )?morning (?:protocol|routine|briefing)", "good_morning", {}),
     (r"(?:(?:start|activate|enter|enable|switch to|turn on|go into) )?(?:the )?workshop(?: mode)?(?: on)?|watch my (?:code|programs?|back)", "workshop", {"state": "on"}),
     (r"(?:stop|leave|exit|disable|turn off|end) (?:the )?workshop(?: mode)?|workshop(?: mode)? off", "workshop", {"state": "off"}),
+    (r"(?:learn|remember|recogni[sz]e|memori[sz]e|calibrate) my claps?(?: again)?|(?:train|teach)(?: yourself)?(?: on)? my claps?", "learn_my_claps", {}),
     (r"(?:learn|remember|recogni[sz]e|memori[sz]e) my voice(?: again)?|(?:train|teach)(?: yourself)?(?: on)? my voice", "learn_my_voice", {}),
     (r"(?:only )?(?:listen|answer|respond) (?:only )?to (?:only )?me(?: only| alone)?|only obey me|obey (?:only me|me only|me alone)", "listen_to", {"who": "me"}),
     (r"(?:listen|answer|respond) to (?:everyone|everybody|anyone|anybody)|obey (?:everyone|anyone)", "listen_to", {"who": "everyone"}),
@@ -95,6 +98,8 @@ def route(text: str, box: Toolbox) -> tuple[str, dict] | None:
     said = re.sub(r",? (?:please|for me|sir|luke?)$", "", said, flags=re.I)
     low = said.lower()
 
+    if name := box.favourites.spoken(said):
+        return "open_favourite", {"name": name}
     if found := _life(said, box) or _outside(said):
         return found
     if re.search(r"\b(and|then)\b.*\b(open|play|search|find|set|start|launch)\b", low):
@@ -108,6 +113,15 @@ def route(text: str, box: Toolbox) -> tuple[str, dict] | None:
 def _life(said: str, box: Toolbox):
     """Reminders, memory and modes."""
     low = said.lower()
+    if re.fullmatch(r"(?:please )?(?:don't|do not|never) (?:ever )?do (?:that|this|it)(?: ever)? ?(?:again)?|(?:that was wrong|that's wrong|wrong),? (?:don't|never) do (?:that|it) again", low):
+        return "never_again", {}
+    if m := re.fullmatch(r"(?:create|make|add|set up|save|new) (?:a |an )?(?:new )?protocol(?: called| named)? (.+?)(?: that| to|:|,| which) (.+)|when i say [\"\u201c']?(.+?)[\"\u201d']?,? (?:you should |then |please |i want you to )?((?:open|close|play|set|turn|mute|lock|start|launch|pause|stop|say|shuffle)\b.+)", said, re.I):
+        name = (m[1] or m[3]).lower()
+        return "save_mode", {"name": re.sub(r" (?:mode|protocol)$", "", name), "steps": m[2] or m[4]}
+    if m := re.fullmatch(r"(?:delete|remove|forget) (?:the |my )?(.+?) (?:protocol|mode)", low):
+        return "forget_mode", {"name": m[1]}
+    if low in box.modes.names and len(low) > 4:
+        return "start_mode", {"name": low}
     if re.match(r"remind me\b", low) or re.match(r"(?:set|start) (?:a |an |another )?(?:.{1,20} )?(?:timer|alarm)\b", low) or re.match(r"wake me\b", low):
         return "set_reminder", {"request": said}
     if re.fullmatch(r"(?:what(?:'s| are| is)|tell me|list|show me)(?: me)? (?:my |the )?(?:reminders?|timers?)(?: do i have)?|do i have any (?:reminders|timers)", low):
@@ -132,9 +146,9 @@ def _life(said: str, box: Toolbox):
                          said, re.I):
         if m.group(1) or re.search(r"\bmode\b", low):
             return "save_mode", {"name": m.group(1) or m.group(3), "steps": m.group(2) or m.group(4)}
-    if re.fullmatch(r"(?:what|which|list|tell me)(?: are)?(?: the| your| my)? modes(?: do you (?:have|know)| are there)?", low):
+    if re.fullmatch(r"(?:what|which|list|tell me)(?: are)?(?: the| your| my)? (?:modes|protocols)(?: do you (?:have|know)| are there)?", low):
         return "list_modes", {}
-    if (m := re.fullmatch(r"(?:(?:start|activate|enter|enable|switch to|turn on|go into) )?(?:the )?([\w ]+?) mode(?: on)?", low)) and m.group(1) in box.modes.names:
+    if (m := re.fullmatch(r"(?:(?:start|activate|enter|enable|switch to|turn on|go into|run|initiate|execute|begin) )?(?:the )?([\w ]+?) (?:mode|protocol)(?: on)?", low)) and m.group(1) in box.modes.names:
         return "start_mode", {"name": m.group(1)}
     if re.fullmatch(r"free (?:up )?(?:the |my )?(?:graphics card|gpu|graphics memory|vram)(?: memory)?", low):
         return "free_gpu", {}
@@ -182,7 +196,18 @@ def _hands(said: str):
     return None
 
 
+_BIG = r"(?:the |your |our |my )?(?:co-?worker|big model|large model|bigger model|big brain|mark|35 ?b(?: model)?)"
+
+
 def _program(said: str):
+    if m := re.fullmatch(rf"(?:have|let|ask|get|tell) {_BIG} (?:to )?(.+)|(?:use|with|start) {_BIG}(?: to| and|,|:) (.+)|(.+?),? (?:with|using) {_BIG}", said, re.I):
+        return "coworker", {"task": next(g for g in m.groups() if g)}
+    if re.fullmatch(rf"(?:bring back|continue with|go on with|wake|call) {_BIG}|continue (?:the|our|my) (?:last )?(?:software )?project with {_BIG}", said, re.I):
+        return "coworker_resume", {}
+    if re.fullmatch(rf"(?:stop|end|dismiss|close|finish with|send away) {_BIG}|send {_BIG} away|(?:switch|go|change) back to (?:the )?(?:small|9 ?b) ?(?:model)?", said, re.I):
+        return "coworker_end", {}
+    if re.fullmatch(rf"(?:open|show me|start|run) (?:what (?:you|{_BIG}|it) (?:made|built|did)|(?:the |our |my )?(?:finished |last |new )(?:project|app|website)|{_BIG}(?:'s)? (?:project|result|work))", said, re.I):
+        return "coworker_open", {}
     kinds = r"(?:program|script|game|web ?site|web ?page|app|calculator|tool|bot|code|clock|timer)"
     if m := re.fullmatch(rf"(?:write|make|create|build|code|program)(?: me| us)? ((?:(?:a|an|some|the) )?(?:[\w-]+ ){{0,4}}{kinds}\b.*)", said, re.I):
         return "write_program", {"task": m.group(1)}
@@ -209,15 +234,22 @@ def _volume(low: str):
 
 
 def _play(said: str, box: Toolbox):
-    if not (m := re.fullmatch(r"play (.+)", said, re.I)):
+    # Whisper can lose the first word: "Gidecek Yerim mi Var from Spotify"
+    if (n := re.fullmatch(r"(.+?),? (?:from|on) spotify", said, re.I)) and not re.match(r"(?:play|search|open|look|find|what|who|is|pause|stop|how|why|can)\b", said, re.I):
+        return "play_online", {"song": n[1], "service": "spotify"}
+    if re.fullmatch(r"(?:shuffle|mix)(?: (?:my|the|some))?(?: (?:liked|favou?rite|spotify))?(?: (?:music|songs?|spotify|playlist|favou?rites))?(?: (?:on|from) spotify)?", said, re.I) and box.media.has_spotify():
+        return "play_online", {"song": "liked songs", "service": "spotify"}
+    if not (m := re.fullmatch(r"(?:play|put on|turn on)(?: me)? (.+)" if re.search(r"\b(?:music|songs?|spotify|tunes?|something)\b", said, re.I) else r"play (.+)", said, re.I)):
         return None
-    if n := re.fullmatch(r"play (.+?) (?:on|from|in) (youtube|spotify)|play (youtube|spotify) (.+)", said, re.I):
+    if unnamed(m[1]) and not re.search(r"\b(?:my|greeting) song\b", said, re.I) and box.media.has_spotify():
+        return "play_online", {"song": "liked songs", "service": "spotify"}
+    if n := re.fullmatch(r"play (.+?),? (?:(?:on|from|in|at|via|with) (?:my )?)?(youtube|spotify)(?: app)?|play (youtube|spotify) (.+)", said, re.I):
         return "play_online", {"song": n.group(1) or n.group(4), "service": (n.group(2) or n.group(3)).lower()}
     if not re.search(r"\b(music|song)\b", said, re.I) and box.apps.find(m.group(1)):  # "play Elden Ring"
         return "open_app", {"application_name": m.group(1)}
-    if re.fullmatch(r"(?:(?:some|my|the|a) )?(?:greeting )?(?:music|song)", m.group(1), re.I) or box.files.search(m.group(1), AUDIO):
+    if re.fullmatch(r"(?:(?:some|my|the|a) )?(?:greeting )?(?:music|song)", m.group(1), re.I) or box.media.usual != "spotify" and box.files.search(m.group(1), AUDIO):
         return "play_music", {"path": m.group(1)}
-    return "play_online", {"song": re.sub(r"^(?:some|a|the song|the) (?=\w)", "", m.group(1), flags=re.I), "service": "youtube"}
+    return "play_online", {"song": re.sub(r"^(?:some|a|the song|the) (?=\w)", "", m.group(1), flags=re.I), "service": box.media.place(said)}
 
 
 def _search(said: str, box: Toolbox):

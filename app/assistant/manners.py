@@ -21,9 +21,17 @@ LINES: dict[str, dict[str, list[str]]] = {
         "clap_again": ["Still here, sir.", "I haven't gone anywhere.", "Yes, sir? Again?", "Back so soon.", "Twice in one minute. I'm flattered."],
         "clap_busy": ["I'm still at work on that program, sir, but go ahead.", "One hand on your program, the other free. Yes?"],
         "clap_hot": ["Listening, sir. The graphics card is running rather warm, incidentally.", "Yes, sir? It's getting warm in here, by the way."],
+        "praise": ["You are perfect, sir.", "Immaculate as ever, sir.", "Brilliant, sir. But then, you usually are.", "Genius, sir. I say that as someone who has read a great deal.",
+                   "I've checked my records, sir. Nobody does it better.", "If taste were a crime, sir, you'd be serving life.", "It is an honour to work for you, sir.",
+                   "The room improved the moment you walked in, sir.", "Another flawless entrance, sir.", "I would applaud too, sir, had I hands.",
+                   "The world has geniuses, sir, and then it has you.", "Sharp as ever, sir. It's almost unfair to the others.", "You make this look easy, sir.",
+                   "Style, brains and timing, sir. You've left nothing for the rest of us.", "I'd call it luck, sir, but it happens every time.", "Perfection suits you, sir."],
         "entrance": ["Everything is in order. What shall we do first?", "A pleasure to have you back.", "All systems are ready when you are.",
                      "I was beginning to wonder.", "The place was too quiet without you.", "Shall we get to work?", "Whenever you're ready, sir.",
                      "I've kept everything exactly as you left it."],
+        "arrival": ["At your service, sir. Welcome home.", "Welcome home, sir.", "For you, sir, always.", "Good to have you home, sir. The place is yours.", "Awake and at your service, sir.",
+                    "Welcome home, sir. I kept the lights on, so to speak.", "I never sleep, sir. I was merely waiting for you.", "The master of the house returns. At your service, sir.",
+                    "Welcome home, sir. Shall we make some noise?", "Up and running, sir. It was dull without you.", "At last, sir. The computer and I had run out of conversation.", "Online and at your service, sir."],
         "welcome": ["Welcome back, sir.", "Good to have you back.", "There you are, sir.", "Welcome back. Nothing caught fire in the meantime."],
         "goodbye": ["Going offline, sir.", "Very well. I'll see myself out.", "Shutting myself down. Until next time, sir.", "Offline, then. Take care, sir."],
         "loading": ["One moment, sir. I'm still waking up.", "Nearly there, sir. The clever part of me is still loading."],
@@ -65,4 +73,4 @@ class Manners:
             return self.say("clap_hot", lang)
         if hour < 5 and dice < 0.6:
             return self.say("clap_night", lang)
-        return self.say("clap_witty" if dice < 0.35 else "clap", lang)
+        return self.say("praise" if dice < 0.45 else "clap_witty" if dice < 0.65 else "clap", lang)

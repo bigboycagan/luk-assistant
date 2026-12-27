@@ -5,7 +5,7 @@ import pytest
 
 from app.configuration.settings import Settings
 from app.security.permissions import PermissionGate
-from app.tools import system
+from app.tools import router, system
 from app.tools.router import beyond_reach, claims_action, looks_like_action, route
 from app.tools.toolbox import Toolbox
 from app.wakeword.phrases import after_wake_word
@@ -40,7 +40,7 @@ def box():
     ("What time is it?", "get_time", None),
     ("How much RAM am I using?", "get_system_stats", None),
     ("Play Elden Ring.", "open_app", "Elden Ring"),
-    ("Play some music.", "play_music", "some music"),
+    ("Play some music.", "play_online", "liked songs"),
     ("Play Get Lucky by Daft Punk.", "play_online", "Get Lucky by Daft Punk"),
     ("Play Back in Black on Spotify.", "play_online", "Back in Black"),
     ("Pause the video.", "control_media", "pause"),
@@ -189,6 +189,6 @@ def test_screen_matching_and_sensitive_names():
 def test_several_plain_commands_at_once(box, said, tools):
     from app.assistant.engine import Engine
 
-    engine = types.SimpleNamespace(tools=box)
+    engine = types.SimpleNamespace(_words=router, tools=box)
     found = Engine._several(engine, said)
     assert (found and [name for name, _ in found]) == tools
