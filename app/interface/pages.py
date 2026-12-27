@@ -92,6 +92,7 @@ class SettingsPage(Page):
         self.row(self.label(w["models_about"]), change)
         self.heading(w["behaviour"])
         self.row(self.label(w["start_with_windows"]), self._autostart())
+        self._speaker()
         self.switch("welcome")
         self.pick("away_minutes", [(n, w["minutes"].format(n)) for n in (10, 30, 60, 120)])
         self.switch("warnings")
@@ -144,6 +145,23 @@ class SettingsPage(Page):
 
         button.clicked.connect(choose)
         self.row(self.label(self.w[name]), button)
+
+    def _speaker(self) -> None:
+        """LUK's voice."""
+        service, w = self.shell.service, self.w
+        names = (("peter", w["voice_peter"]), ("kokoro", w["voice_kokoro"]))
+        button = QPushButton(dict(names).get(service.settings.english_voice, names[0][1]))
+        button.setFont(font(10))
+        button.setEnabled(not service.loading)
+
+        def choose() -> None:
+            menu = self._menu(button)
+            for name, label in names:
+                menu.addAction(label, lambda n=name, t=label: (service.set_voice(n), button.setText(t)))
+            menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+
+        button.clicked.connect(choose)
+        self.row(self.label(w["luk_voice"]), button)
 
     def _claps(self) -> None:
         engine, w = self.shell.service.engine, self.w

@@ -10,7 +10,7 @@ Three assistants for Windows that run on your own PC, in one small program.
 | **Focus** | Does at once what you say. Press Alt+Space and talk: it sees the window in front, clicks, types and switches for you. |
 | **Mark** | Writes software in a project folder: plans, codes, runs, tests and corrects itself. |
 
-Whisper hears you, a Qwen model thinks and Kokoro speaks, all on your graphics card. It is free, needs no account, and after the one-time
+Whisper hears you, a Qwen model thinks and Pocket TTS speaks, all on your own PC. It is free, needs no account, and after the one-time
 downloads no recording or conversation leaves the computer, unless you choose an API yourself. The weather needs your city and research
 needs its topic, so those two are sent to the services named below. Searches, songs and websites you ask for open in your browser as usual.
 
@@ -268,7 +268,8 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 - `entrance_songs`: Spotify songs that take turns at claps, such as
   `[{"link": "https://open.spotify.com/track/...", "title": "...", "speak_at": 4}]`. LUK begins to speak at that second of the song.
 - `favourites`: your own shortcuts, such as `{"My Series": "https://..."}`. "I want to watch My Series" opens the link.
-- `voice_pitch` below 1 is deeper, in English.
+- `english_voice` is `peter`, a British voice that runs on the processor, or `kokoro`, the classic one on the graphics card. The settings page
+  has it as **LUK's voice**. `voice_pitch` below 1 makes the classic voice deeper.
 - **Models:** the button on the settings page. `llm_model`, `focus_model` and `coworker_model` are what it writes.
 - `llm_model` is any Ollama model that can use tools and read images. LUK was developed with a variant of Qwen 3.5 9B, not with
   `qwen3.5:9b` itself, so expect small differences. On another card, set `num_gpu` to -1 and let Ollama decide.

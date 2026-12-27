@@ -244,6 +244,31 @@ class Service:
         if name == "greeting_song" and self.engine:
             self.engine.tools.music.song = value
 
+    def set_voice(self, name: str) -> None:
+        """Another voice for English."""
+        if not self.engine or name == self.settings.english_voice or self.loading:
+            return
+        if self.engine.lang != "en":
+            return self.change("english_voice", name)
+        self.engine.interrupt()
+        threading.Thread(target=self._guard, args=(lambda: self._revoice(name),), name="voice", daemon=True).start()
+
+    def _revoice(self, name: str) -> None:
+        self._start = time.perf_counter()
+        self.loading.append("voice")
+        self._send("loading", list(self.loading))
+        before = self.settings.english_voice
+        self.change("english_voice", name)
+        try:
+            self.voice.renew()
+        except Exception:
+            self.change("english_voice", before)
+            self.voice.renew()
+            raise
+        finally:
+            self._loaded("voice")
+        self.voice.prepare_lines("en", lambda: self.engine.replying or self.engine.awake)
+
     @property
     def memory(self):
         return self.engine.tools.memory if self.engine else None

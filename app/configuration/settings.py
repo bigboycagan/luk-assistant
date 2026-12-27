@@ -75,7 +75,8 @@ class Settings:
     whisper_model: str = "small.en"
     whisper_device: str = "cuda"
     whisper_compute: str = "int8_float16"
-    # Kokoro voice. "a,b" blends two voices equally.
+    english_voice: str = "peter"  # "peter" speaks on the processor, "kokoro" on the graphics card
+    # The Kokoro voice. "a,b" blends two voices equally.
     voices: dict = field(default_factory=lambda: {"en": "bm_lewis,bm_george"})
     voice_speed: float = 1.0
     voice_pitch: float = 0.92  # below 1 is deeper

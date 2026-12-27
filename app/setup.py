@@ -16,7 +16,7 @@ def models() -> None:
     from app.speech.tts import KokoroVoice
 
     s = Settings()
-    print("English voice")
+    print("The classic English voice")
     KokoroVoice(s.voices["en"], s.voice_speed, s.voice_pitch, "cpu")
     print("Speech recognition")
     SpeechRecognizer(s.whisper_model, "en", s.whisper_device, s.whisper_compute)
@@ -40,6 +40,39 @@ def speaker_model() -> None:
     target.write_bytes(data)
 
 
+PETER = "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/"
+PETER_FILES = {  # Kyutai's Pocket TTS, CC BY 4.0, with the voice "Peter Yearsley", CC0
+    "model.safetensors": ("a7056f505a4a8ca72d8b5fb1440071d6f1a35739/languages/english/model.safetensors", "4c56cbd171c63e8a26ea61f5d48b8a0cd8f3c51f4652c0ab9a19bfcced8c931d"),
+    "peter_yearsley.safetensors": ("a7056f505a4a8ca72d8b5fb1440071d6f1a35739/languages/english/embeddings/peter_yearsley.safetensors", "f0eb3f23bb8e2ce5203a27ee4369ebeba07eda564cecebd84ccbdb4d9507cbca"),
+    "tokenizer.json": ("00eac05ed3d16bdc3f6b5d598874019c34a89214/languages/english/tokenizer.json", "f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd5d8c6687"),
+}
+
+
+def peter() -> None:
+    """LUK's British voice, 223 MB."""
+    import hashlib
+
+    import httpx
+
+    folder = ROOT / "models" / "tts-en"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, (address, wanted) in PETER_FILES.items():
+        target, part = folder / name, folder / (name + ".part")
+        if target.exists():
+            continue
+        print("LUK's voice:", name)
+        seen = hashlib.sha256()
+        with httpx.stream("GET", PETER + address, follow_redirects=True, timeout=60) as answer, open(part, "wb") as out:
+            answer.raise_for_status()
+            for piece in answer.iter_bytes(1 << 20):
+                out.write(piece)
+                seen.update(piece)
+        if seen.hexdigest() != wanted:
+            part.unlink()
+            raise SystemExit("LUK's voice arrived damaged. Run setup again.")
+        part.replace(target)
+
+
 def shortcut() -> None:
     """LUK.lnk starts pythonw.exe, a Windows program without a console."""
     from app.shell.autostart import quiet_python
@@ -54,4 +87,5 @@ if __name__ == "__main__":
     if "--shortcut" not in sys.argv:
         models()
         speaker_model()
+        peter()
     shortcut()

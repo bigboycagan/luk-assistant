@@ -1,9 +1,11 @@
-"""LUK's voice through Kokoro.
+"""LUK's voice: Peter, or Kokoro.
 
 LUK's own short lines are kept on disk after the first time, so LUK can answer a clap before any model is ready.
 """
+import gc
 import hashlib
 import logging
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -17,6 +19,7 @@ from app.configuration.settings import ROOT, Settings
 log = logging.getLogger("luk")
 RATE = 24000
 FOLDER = ROOT / "data" / "voice"
+PETER = ROOT / "models" / "tts-en"
 
 
 class Voice:
@@ -27,9 +30,15 @@ class Voice:
         self._one = threading.Lock()  # a model speaks one sentence at a time
         self._fixed = {lang: set(lines) for lang, lines in FIXED.items()}
 
+    @property
+    def _peter(self) -> bool:
+        """Kokoro speaks if the files of the other voice are missing."""
+        return self._settings.english_voice != "kokoro" and all((PETER / name).exists() for name in ("model.safetensors", "peter_yearsley.safetensors", "tokenizer.json"))
+
     def _key(self, lang: str) -> str:
         s = self._settings
-        return f"{s.voices['en']}|{s.voice_speed}|{s.voice_pitch}"
+        english = "peter 1" if self._peter else f"{s.voices['en']}|{s.voice_speed}|{s.voice_pitch}"
+        return english
 
     def _file(self, text: str, lang: str) -> Path:
         return self._folder / f"{lang}-{hashlib.sha1(f'{self._key(lang)}|{text}'.encode()).hexdigest()[:16]}.npy"
@@ -51,9 +60,7 @@ class Voice:
         if not first:
             return future.result()
         try:
-            from app.speech.tts import KokoroVoice
-
-            engine = KokoroVoice(self._settings.voices["en"], self._settings.voice_speed, self._settings.voice_pitch, self._settings.tts_device)
+            engine = self._make(lang)
             engine.warm_up()
         except Exception as error:
             del self._loaded[lang]
@@ -61,6 +68,27 @@ class Voice:
             raise
         future.set_result(engine)
         return engine
+
+    def _make(self, lang: str):
+        s = self._settings
+        if self._peter:
+            from app.speech.tts_en import PeterVoice
+
+            return PeterVoice(PETER)
+        if s.english_voice != "kokoro":
+            log.warning("voice: the files in %s are missing, so Kokoro speaks. Run app/setup.py", PETER)
+        from app.speech.tts import KokoroVoice
+
+        return KokoroVoice(s.voices["en"], s.voice_speed, s.voice_pitch, s.tts_device)
+
+    def renew(self) -> None:
+        """Load English anew, after another voice was chosen for it. Blocks."""
+        with self._one:  # not in the middle of a sentence
+            self._loaded.pop("en", None)
+        gc.collect()
+        if "torch" in sys.modules:
+            sys.modules["torch"].cuda.empty_cache()
+        self._engine("en")
 
     def synthesize(self, text: str, lang: str = "en") -> np.ndarray:
         """Mono float32 at 24 kHz."""
@@ -78,10 +106,10 @@ class Voice:
 
     def stream(self, text: str, lang: str = "en"):
         """The audio of one sentence in pieces, as soon as each is ready."""
-        if text in self._fixed[lang] or lang == "en":
+        engine = None if text in self._fixed[lang] else self._engine(lang)
+        if not hasattr(engine, "stream"):  # a line from the disk, or Kokoro, which makes a sentence at once
             yield self.synthesize(text, lang)
             return
-        engine = self._engine(lang)
         with self._one:
             yield from engine.stream(text)
 

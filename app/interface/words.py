@@ -15,7 +15,7 @@ WORDS = {
         "muted": "Windows sound is muted, so you won't hear LUK.", "silent_mic": "The microphone sends only silence. Check its mute key and the Windows sound settings.",
         # Settings
         "focus_shows_first": "Focus asks before each click", "only_me": "Obey only my voice", "my_claps": "My claps", "claps_known": "Learned", "my_voice": "My voice", "teach": "Teach LUK", "teach_again": "Teach again", "forget_voice": "Forget it", "voice_known": "Known",
-        "start_with_windows": "Start with Windows", "wake_word": "Wait for \u201cHey LUK\u201d", "clap_activation": "Answer two claps", "clap_cooldown": "Pause between claps",
+        "luk_voice": "LUK\u2019s voice", "voice_peter": "Peter", "voice_kokoro": "Classic", "start_with_windows": "Start with Windows", "wake_word": "Wait for \u201cHey LUK\u201d", "clap_activation": "Answer two claps", "clap_cooldown": "Pause between claps",
         "greeting_song": "Greeting song", "none": "None", "clap_song": "Song on every two claps", "from_spotify": "Use the copied Spotify link", "choose": "Choose a file\u2026", "remove": "Remove", "favourites": "Shortcuts", "fav_name": "Name", "fav_link": "Link", "fav_hint": "Say the name and LUK opens the link.", "entrance_minutes": "Full greeting", "briefing": "Briefing in the greeting",
         "welcome": "Welcome me back", "away_minutes": "Counts as away after", "warnings": "Warn about heat, battery and disk", "learn": "Learn from conversations", "habits": "Offer what I usually do", "teasing": "Tease me now and then", "usual": "Habits", "usually": "around {}, on {} days", "protocols": "Protocols",
         "every_time": "Every time", "hour": "{} h quiet", "minutes": "{} min", "seconds": "{} s",
