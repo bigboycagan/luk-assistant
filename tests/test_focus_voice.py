@@ -176,7 +176,7 @@ def test_words_for_somebody_else_do_nothing(ear, world):  # noqa: F811
     speak(ear, "did you feed the cat this morning", pause=0.8)
     settle(ear)
     wait(world.agent, "done")
-    assert not world.agent.line and not world.tools.did
+    assert "not meant for me" in world.agent.line and not world.tools.did  # it says why nothing happens
 
 
 def test_again(world):  # noqa: F811

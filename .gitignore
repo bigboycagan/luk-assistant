@@ -4,10 +4,10 @@ tests/output/
 settings.json
 *.log
 *.log.*
-models/
-data/
+/models/
+/data/
 LUK.lnk
-dist/
-download/
-tools/
+/dist/
+/download/
+/tools/
 install.log

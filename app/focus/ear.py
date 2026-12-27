@@ -49,6 +49,7 @@ class Ear:
         self._voiced = self._silent = 0.0
         self._early: tuple[Future, Future] | None = None
         self._ended = 0.0  # time.perf_counter() at the last sound of the voice
+        self._window = 0  # the window in front at that moment: the one that the user means
 
     @property
     def speaking(self) -> bool:
@@ -131,7 +132,7 @@ class Ear:
             return
         self._speech.append(block)
         if chance >= threshold - 0.15 and len(self._speech) < LONGEST:
-            self._silent, self._early, self._ended = 0.0, None, time.perf_counter()
+            self._silent, self._early, self._ended, self._window = 0.0, None, time.perf_counter(), self._agent.in_front()
             if not self._letting_go:
                 return
         else:
@@ -163,17 +164,17 @@ class Ear:
         return bool(meant(said)) or self._agent.complete(said)
 
     def _finish(self) -> None:
-        jobs, ended, last = self._early, self._ended, self._letting_go
+        jobs, ended, last, window = self._early, self._ended, self._letting_go, self._window
         self._clear()
         self._letting_go = self.held = False
         self._until = time.monotonic() + self._stays
         self._service.speaker.duck(False)
         self._become("writing")
-        self._work.submit(self._act, jobs, ended, last, self._round)
+        self._work.submit(self._act, jobs, ended, last, self._round, window)
 
-    def _act(self, jobs: tuple[Future, Future], ended: float, last: bool, round_: int) -> None:
+    def _act(self, jobs: tuple[Future, Future], ended: float, last: bool, round_: int, window: int = 0) -> None:
         try:
-            self._do(*jobs, ended, last, round_)
+            self._do(*jobs, ended, last, round_, window)
         except Exception:
             log.exception("focus could not follow")
             self.note = self._agent._local("Something went wrong with that, sir.")
@@ -185,7 +186,7 @@ class Ear:
             if last and round_ == self._round:
                 self.close()  # one sentence for one press
 
-    def _do(self, writing: Future, voice: Future, ended: float, last: bool, round_: int) -> None:
+    def _do(self, writing: Future, voice: Future, ended: float, last: bool, round_: int, window: int = 0) -> None:
         text, other, _ = writing.result()
         written = time.perf_counter()
         self.note = ""
@@ -219,5 +220,5 @@ class Ear:
             self._agent.stop()
             self.close()
             return
-        self._agent.hear(text, other, ended)
+        self._agent.hear(text, other, ended, window)
         log.info("focus: heard %.2f s after the end of the speech", written - ended)

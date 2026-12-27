@@ -6,7 +6,7 @@ import time
 import pytest
 
 from app.configuration.settings import Settings
-from app.coworker import desk as desks
+from app.coworker import desk as desks, runs, workspace as spaces
 from app.coworker.desk import Desk, shorten, size
 from app.coworker.server import Reply, ServerError
 from app.coworker.workspace import Refused, Workspace
@@ -244,3 +244,115 @@ def test_mark_rests_when_memory_is_short(tmp_path, monkeypatch):
     desk.start("write a small greeting program")
     assert until(lambda: desk.state == "waiting")
     assert until(lambda: not desk.on, 15)
+
+
+def test_a_long_program_goes_on_in_the_background(tmp_path, monkeypatch):
+    monkeypatch.setattr(spaces, "SECONDS", 2)
+    work, _ = space(tmp_path)
+    work.write_file("film.py", "import time\nfor i in range(1, 11):\n    print(f'{i}/10')\n    time.sleep(0.5)\nopen('film.txt', 'w').write('ready')")
+    said = work.run_python("film.py", seconds=60)
+    assert said.startswith("Run 1.") and "goes on" in said and "/10, about" in said and not (tmp_path / "film.txt").exists()
+    assert work.runs.busy
+    said = work.wait_for_run(seconds=30)
+    assert said.startswith("Exit code 0.") and "10/10" in said and (tmp_path / "film.txt").read_text() == "ready"
+    assert not work.runs.live
+
+
+def test_what_a_command_starts_is_not_killed_with_it(tmp_path):
+    work, _ = space(tmp_path)
+    work.write_file("film.py", "import time\ntime.sleep(4)\nopen('film.txt', 'w').write('ready')")
+    said = work.run_command('Start-Process python -ArgumentList "film.py" -NoNewWindow')
+    assert "the program it started goes on" in said, said
+    assert "is over" in work.wait_for_run(seconds=30) and (tmp_path / "film.txt").exists()
+
+
+def test_long_runs_end_by_stop_by_the_clock_and_with_the_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(spaces, "SECONDS", 1)
+    work, _ = space(tmp_path)
+    work.write_file("loop.py", "while True: pass")
+    work.run_python("loop.py", seconds=91)
+    process = work.runs.all[1].process
+    assert "ended" in work.stop_run() and process.poll() is not None
+    work.run_python("loop.py", seconds=91)
+    work._stop.set()
+    assert until(lambda: not work.runs.live)
+    work._stop.clear()
+    work.run_python("loop.py", seconds=91)
+    work.runs.end()
+    assert work.runs.all[3].process.poll() is not None
+    monkeypatch.setattr(runs, "MOST_OUTPUT", 1000)
+    monkeypatch.setattr(runs, "LOOK", 0.2)
+    work.write_file("talk.py", "while True: print('x' * 100)")
+    work.run_python("talk.py", seconds=91)
+    assert "too much output" in work.wait_for_run(seconds=20)
+
+
+def test_mark_says_when_it_is_stuck_and_then_stops(tmp_path, monkeypatch):
+    fail = lambda n: ("run_tests", {"n": n})  # noqa: E731   a wrong argument is a failed run too
+    desk, small, large, said = at_work(tmp_path, monkeypatch, *(fail(n) for n in range(5)), "The tests cannot start.", *(fail(n) for n in range(5, 10)), fail(11), "It does not work. Shall I make a simpler one?")
+    desk.start("write a small greeting program")
+    assert until(lambda: desk.state == "waiting", 20)
+    assert "Most of your last runs failed" in str(large.seen[5][-1]) and "stuck a second time" in str(large.seen[11][-1])
+    assert sum("stuck" in line for line in said) == 2 and "finished" not in " ".join(said) and not large.replies
+    desk.finish()
+    assert until(lambda: not desk.on)
+
+
+def test_mark_says_how_far_it_is_when_it_takes_long(tmp_path, monkeypatch):
+    monkeypatch.setattr(desks, "REPORT", -1)
+    desk, small, large, said = at_work(tmp_path, monkeypatch, "Half of it is ready, ten minutes more.")
+    large.replies.append("x")
+    monkeypatch.setattr(desks.Desk, "_announce", None, raising=False)
+    desk._announce = lambda line: (said.append(line), monkeypatch.setattr(desks, "REPORT", 9999))
+    desk.start("write a small greeting program")
+    assert until(lambda: desk.state == "waiting")
+    assert "needs longer" in said[0] and "Go on with the work" in str(large.seen[1][-1]) and "finished" in said[-1]
+    desk.finish()
+    assert until(lambda: not desk.on)
+
+
+def test_no_hand_over_while_its_program_still_works(tmp_path, monkeypatch):
+    monkeypatch.setattr(spaces, "SECONDS", 1)
+    film = {"path": "film.py", "content": "import time\nfor i in range(1, 9):\n    print(f'{i}/8 of 80', flush=True)\n    time.sleep(0.5)\nopen('film.txt', 'w').write('ready')"}
+    desk, small, large, said = at_work(tmp_path, monkeypatch, ("write_file", film), ("run_python", {"path": "film.py", "seconds": 100}), ("hand_over", {"summary": "A film."}), "It is being made.", "It is ready.")
+    desk.full_access = True
+    desk.start("make a film")
+    assert until(lambda: desk.state == "waiting", 20)
+    assert "not over yet" in str(large.seen[3][-1]) and "Exit code 0" in str(large.seen[4][-1]) and (desk.folder / "film.txt").exists()
+    assert any(who == "note" and text.startswith("ran ") for who, text in desk.lines)
+    desk.finish()
+    assert until(lambda: not desk.on)
+
+
+@pytest.mark.parametrize("command, verdict", [
+    ("Get-Process python,ffmpeg -ErrorAction SilentlyContinue | Select Id,ProcessName,CPU", "safe"), ("Start-Sleep 85; Get-Content log.txt -Tail 2", "safe"),
+    ("cd film; python build.py", "ask"), ("python build.py 1080", "ask"), ("python -c \"print(1)\"", "ask"), ("python ../x.py", "ask"), ("python C:/x.py", "ask"),
+    ("python -m http.server", "ask"), ("Get-Process | Select-Object @{n='a';e={calc}}", "ask"), ("Get-Process python | Stop-Process", "ask"), ("python a.py; calc", "ask"), ("python a.py > x.txt", "ask")])
+def test_waiting_and_looking_need_no_question(command, verdict):
+    from app.coworker.safeguard import classify
+    assert classify(command)[0] == verdict
+
+
+def test_a_script_is_sent_to_run_python_first(tmp_path):
+    work, asked = space(tmp_path)
+    work.write_file("a.py", "print(1)")
+    with pytest.raises(Refused, match="run_python"):
+        work.run_command("python a.py")
+    assert not asked and "Exit code 0" in work.run_command("python a.py") and len(asked) == 1
+
+
+def test_mark_sees_the_pictures_it_makes(tmp_path):
+    from PySide6.QtGui import QColor, QImage
+    work, _ = space(tmp_path)
+    picture = QImage(1920, 1080, QImage.Format.Format_RGB32)
+    picture.fill(QColor("white"))
+    picture.save(str(tmp_path / "white.png"))
+    for x in range(900):
+        for y in range(300):
+            picture.setPixelColor(x, y, QColor("black"))
+    picture.save(str(tmp_path / "good.png"))
+    assert "plain white" in work.look_at_picture("white.png") and "plain" not in work.look_at_picture("good.png") and len(work.pictures) == 2
+    (tmp_path / "bad.png").write_text("no")
+    for bad in ("bad.png", "film.mp4", "../x.png"):
+        with pytest.raises(Refused):
+            work.look_at_picture(bad)

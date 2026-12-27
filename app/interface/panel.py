@@ -52,6 +52,11 @@ QPushButton:pressed {{ background: {ink.css(66)}; }}
 QPushButton[main="true"] {{ color: #FFFFFF; background: #2466E0; }}
 QPushButton[main="true"]:hover {{ background: #2F74EE; }}
 QPushButton[main="true"]:pressed {{ background: #1C54BE; }}
+QPushButton:disabled, QPushButton[main="true"]:disabled {{ color: {ink.css(110)}; background: {ink.css(18)}; }}
+#sure {{ color: {ink.text}; background: transparent; spacing: 9px; }}
+#sure::indicator {{ width: 16px; height: 16px; border: 1px solid {ink.css(150)}; border-radius: 5px; background: {ink.css(16)}; }}
+#sure::indicator:checked {{ width: 10px; height: 10px; background: #2466E0; border: 4px solid {ink.text}; }}
+#sure:focus {{ text-decoration: underline; }}
 #bubble {{ background: {ink.css(38)}; border-radius: 17px; padding: 8px 14px; }}
 #code, #command {{ background: rgba(0, 0, 0, {96 if ink is look.WHITE else 18}); border-radius: 12px; }}
 #command {{ padding: 9px 12px; }}
@@ -519,6 +524,8 @@ class Panel(Pane):
         self.show_page("talk")
 
     def _escape(self) -> None:
+        if self.page == "coworker" and isinstance(self._second, CoworkerPage) and self._second.escape():
+            return
         if self._shell.state in ("speaking", "thinking"):
             self._shell.service.interrupt()
         elif self.large:

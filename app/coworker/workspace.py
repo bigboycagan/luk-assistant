@@ -20,9 +20,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from app.coworker.safeguard import acts, classify, git_runs
-from app.coworker.server import _Leash
-from app.memory.store import FOLDER, Store
+from app.coworker import lookup
+from app.coworker.safeguard import acts, classify, git_runs, grave, sends
+from app.coworker.runs import LONGEST, Run, Runs, clock
+from app.memory.store import FOLDER, ROOT, Store
 from app.security.outside import Question, asked_for
 from app.tools.coder import problem
 
@@ -31,11 +32,17 @@ OWN = ".luk"  # LUK's notes and copies inside the project
 _SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".idea", ".vs", "dist", "build", "Library", "Temp", "obj", ".pytest_cache", OWN}
 _SECRET = re.compile(r"(?:^|[\\/])(?:\.env(?:\..+)?|.*\.(?:pem|key|pfx|p12)|id_[rd]sa.*|credentials.*|secrets?\..*)$", re.I)
 _LONG = 9000  # characters of one result, so that a file does not fill the model's memory
-SECONDS = 90  # for one run
+SECONDS = 90  # after this a run goes on in the background
+WAIT = 600  # the longest wait for it at a time
 _STARTERS = {".git", ".vscode", ".idea", ".github", ".claude", ".cursor", ".husky"}  # files here start by themselves, or instruct other programs
 # A page may fetch fonts and libraries from these, and nothing else. A page that carries words out is the oldest trick
 _SHELVES = "fonts.googleapis.com;fonts.gstatic.com;cdn.jsdelivr.net;cdnjs.cloudflare.com;unpkg.com"
+_STARTS = re.compile(r"\b(?:Start-Process|saps|start)\b", re.I)
+_SCRIPT = re.compile(r"\s*(?:cd\s+[\w./\\ -]+;\s*)*python(?:\.exe)?\s+[\w./\\-]+\.py\b[^|;&<>$\n]*", re.I)  # run_python does this without a question each time
 _QUIET = re.compile(r"\s*(?:mkdir\b|echo\b|pwd\b|cd\b|cls\b|git\s+(?:init|add|commit|status)\b)[^|;&\n]*", re.I)  # commands that show nothing of others
+
+
+SHOWS = "what a command shows"
 
 
 class Refused(Exception):
@@ -64,18 +71,24 @@ def recycle(path: Path) -> bool:
 
 class Workspace:
     def __init__(self, root: Path, ask: Callable[[str], bool], stop: threading.Event, confirm: Callable[[str], bool] | None = None,
-                 said: Callable[[], str] = lambda: "", kept: Store | None = None):
+                 said: Callable[[], str] = lambda: "", kept: Store | None = None, called: Callable[[], bool] = lambda: False, show: Callable[[Run], None] = lambda run: None,
+                 free: Callable[[], bool] = lambda: False):
         """ask puts a yes-or-no question to the user; confirm does the same but is never waved through by full access.
+        free says whether the user has given this project Full+ access.
         said gives the user's own words, and kept remembers which files Mark wrote itself."""
         self.root, self._ask, self._stop = root.resolve(), ask, stop
+        self.runs = Runs(stop, called, show)
         self._confirm = confirm or ask
+        self.free, self._strange = free, ""  # where text of strangers came from. What a command shows is not counted here, unlike below
         self._said, self._made = said, kept or Store("mark_made", {})
         self._seen = ""  # where text came from that neither the user nor Mark wrote
         self.built: set[str] = set()
+        self._hinted = False
         self._may_run = False  # one yes covers the runs of one job
         self._approved: set[str] = set()  # sources with a second look that the user allowed
         self.changed: list[str] = []
         self.pictures: list[str] = []  # base64 PNG that the last tool wants to show
+        self.points = None  # keeps each file as it was before a message of the user
         self._copies = self.root / OWN / "before" / time.strftime("%Y-%m-%d_%H%M%S")
 
     # Files
@@ -83,7 +96,7 @@ class Workspace:
     def _path(self, name: str, there: bool = False) -> Path:
         path = (self.root / name.strip().strip('"')).resolve()
         if not path.is_relative_to(self.root):
-            raise Refused("That is outside the project folder. Only files inside it can be used.")
+            raise Refused("That is outside the project folder. Only files inside it can be used." + (" If the user asked for something there, use run_command." if self.free() else ""))
         if OWN in path.relative_to(self.root).parts:
             raise Refused("That folder holds LUK's own notes. Leave it alone.")
         if _SECRET.search(str(path)):
@@ -104,6 +117,8 @@ class Workspace:
 
     def saw(self, source: str) -> None:
         self._seen = self._seen or source
+        if source != SHOWS:
+            self._strange = self._strange or source
 
     @property
     def outside(self) -> str:
@@ -118,9 +133,21 @@ class Workspace:
                     continue
         return self._seen
 
-    def _careful(self, question: str) -> bool:
-        """For steps that could carry something out of the project or bring something in."""
-        if source := self.outside:
+    @property
+    def wary(self) -> str:
+        """As outside. With Full+ access only text of strangers counts: files that Mark did not write, the internet, packages, places outside the project."""
+        if not self.free():
+            return self.outside
+        if not self._strange:
+            try:
+                self._strange = next((self._name(p) for p in self._all() if not self._own(p)), "")
+            except OSError:
+                return "files that cannot be read"
+        return self._strange
+
+    def _careful(self, question: str, mild: bool = False) -> bool:
+        """For steps that could carry something out of the project or bring something in. mild: Full+ access covers it in any case."""
+        if (source := self.wary) and not (mild and self.free()):
             return self._confirm((question if isinstance(question, Question) else Question(question)).because(source))
         return self._ask(question)
 
@@ -152,7 +179,11 @@ class Workspace:
         return data.decode("utf-8-sig", "replace").replace("\r\n", "\n")
 
     def read_file(self, path: str, first_line: int = 1, lines: int = 250) -> str:
-        text = self._text(self._path(path, True)).split("\n")
+        target = self._path(path, True)
+        try:
+            text = {".pdf": lookup.pdf, ".ipynb": lookup.notebook, ".docx": lookup.office, ".xlsx": lookup.office, ".pptx": lookup.office}.get(target.suffix.lower(), self._text)(target).split("\n")
+        except (ValueError, AttributeError) as error:
+            raise Refused(f"That file cannot be read: {error}") from error
         first = max(1, int(first_line))
         part = text[first - 1 : first - 1 + max(1, min(int(lines), 400))]
         more = f"\n[{len(text)} lines in all]" if len(part) < len(text) else ""
@@ -178,6 +209,8 @@ class Workspace:
 
     def _keep(self, path: Path) -> None:
         """Copy a file as it was before this job, once."""
+        if self.points is not None:
+            self.points.keep(path, self._made.value.get(str(self.root), {}).get(self._name(path)))
         copy = self._copies / path.relative_to(self.root)
         if path.exists() and not copy.exists():
             copy.parent.mkdir(parents=True, exist_ok=True)
@@ -188,7 +221,7 @@ class Workspace:
         starter = next((p for p in path.relative_to(self.root).parts if p.lower() in _STARTERS), None)
         if starter == ".git":
             raise Refused("Git keeps its own files there. Use git commands.")
-        if starter and not self._confirm(Question(f"Mark wants to write {self._name(path)}. Programs start or obey such files by themselves. Shall it?", text)):
+        if starter and not (self._ask if self.free() and not self.wary else self._confirm)(Question(f"Mark wants to write {self._name(path)}. Programs start or obey such files by themselves. Shall it?", text)):
             raise Refused("The user does not want that file.")
         ending = "\r\n" if path.exists() and b"\r\n" in path.read_bytes()[:4000] else "\n"
         self._keep(path)
@@ -206,7 +239,7 @@ class Workspace:
     def write_file(self, path: str, content: str) -> str:
         target = self._path(path)
         new = not target.exists()
-        fault = self._save(target, content, not self.outside)
+        fault = self._save(target, content, not self.wary)
         return f"{'Created' if new else 'Replaced'} {self._name(target)}, {len(content.splitlines())} lines.{fault}"
 
     def edit_file(self, path: str, old: str, new: str) -> str:
@@ -216,7 +249,7 @@ class Workspace:
             raise Refused("The old text is not in the file. Read the file again and copy the lines exactly, without the line numbers.")
         if times > 1:
             raise Refused(f"The old text is there {times} times. Take in more of the lines around it.")
-        fault = self._save(target, text.replace(old, new), not self.outside)
+        fault = self._save(target, text.replace(old, new), not self.wary)
         return f"Changed {self._name(target)}.{fault}"
 
     def delete_file(self, path: str) -> str:
@@ -253,7 +286,12 @@ class Workspace:
         mark = json.dumps(found, sort_keys=True)  # another file or another address is a new question
         if found and mark not in self._approved:
             told = " and ".join(f"{what} ({'; '.join(where[:5])})" if any(where) else what for what, where in sorted(found.items()))
-            if not (self._ask if set(found) == {"deletes files"} else self._careful)(f"The code in {self.root.name} {told}. Shall I run it anyway?"):
+            mild = set(found) <= {"deletes files", "reaches files outside the project", "uses parts that I do not know as harmless"}
+            if self.free() and {"deletes files", "reaches files outside the project"} <= set(found):
+                ask = self._confirm  # it could delete anything on this PC, and that has no way back
+            else:
+                ask = self._ask if set(found) == {"deletes files"} else lambda q: self._careful(q, mild)
+            if not ask(f"The code in {self.root.name} {told}. Shall I run it anyway?"):
                 raise Refused("The user does not allow this run. Change the code so that it does not need that, or finish without running it.")
             self._approved.add(mark)
 
@@ -278,36 +316,47 @@ class Workspace:
                 raise Refused("The user does not want that to be run.")
             self._approved.add(mark)
 
-    def _run(self, command: list[str], text: str = "", seconds: float = SECONDS) -> str:
+    def _run(self, command: list[str], text: str = "", seconds: float = SECONDS, most: float = 0) -> str:
+        """most: a run that is not over after the seconds goes on in the background, for so long at most."""
         env = {k: v for k, v in os.environ.items() if not re.search(r"^QT_|KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
-        leash = _Leash()
-        with tempfile.TemporaryFile() as out:
-            process = subprocess.Popen(command, cwd=self.root, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
-                                       env={**env, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"})
-            leash.hold(process)
-            try:
-                process.stdin.write(text.encode())
-                process.stdin.close()
-            except OSError:
-                pass  # it ended without reading
-            until, late = time.monotonic() + seconds, False
-            while process.poll() is None and not late and not self._stop.is_set():
-                time.sleep(0.1)
-                late = time.monotonic() > until
-            leash.end()  # and whatever it started
-            process.wait(10)
-            leash.close()
-            out.seek(0)
-            said = self._hidden(out.read().decode("utf-8", "replace").strip())
-        end = f"It was still running after {seconds:.0f} seconds and was ended." if late else f"Exit code {process.returncode}."
-        return f"{end}\n{_cut(said, 6000) or '(no output)'}"
+        if (own := self.root / ".venv" / "Scripts").is_dir():  # "python" in a command is the same one that install_package fills
+            env = {k: f"{own}{os.pathsep}{v}" if k.upper() == "PATH" else v for k, v in env.items()}
+        run = Run(command[-1], command, self.root, {**env, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}, text)
+        over = run.wait(seconds, self._stop)
+        started = over and most and bool(_STARTS.search(command[-1])) and run.children  # Start-Process: the command is over, its program is not
+        if (not over or started) and most and not self._stop.is_set() and (number := self.runs.take(run, most)):
+            what = "The command is over, but the program it started" if started else f"It takes longer than {seconds:.0f} seconds, so it"
+            return f"Run {number}. {what} goes on in the background and is not lost. Use wait_for_run, and do not start it again.\n{self._state(run)}"
+        run.end("" if over else f"It was still running after {seconds:.0f} seconds and was ended.")
+        return f"{run.verdict()}\n{_cut(self._hidden(run.output()), 6000) or '(no output)'}"
+
+    def _state(self, run: Run) -> str:
+        step, left = run.progress()
+        said = _cut(self._hidden(run.output(8000)), 1500)
+        return f"{clock(run.seconds)} so far" + (f", {step}, about {clock(left)} left" if step else "") + f".\nLast output:\n{said or '(none yet)'}"
+
+    def wait_for_run(self, number: int = 0, seconds: int = WAIT) -> str:
+        if not (found := self.runs.pick(int(number))):
+            raise Refused("There is no such run in the background.")
+        number, run = found
+        self.runs.wait(number, run, max(5, min(int(seconds), WAIT)))
+        if run.over.is_set():
+            return f"{run.verdict()} Run {number} is over after {clock(run.took)}.\n{_cut(self._hidden(run.output()), 6000) or '(no output)'}"
+        return f"Run {number} goes on. {self._state(run)}"
+
+    def stop_run(self, number: int = 0) -> str:
+        if not (found := self.runs.pick(int(number))):
+            raise Refused("There is no such run in the background.")
+        found[1].end("You ended it.")
+        return f"Run {found[0]} is ended."
 
     def run_python(self, path: str, arguments: str = "", typed_input: str = "", seconds: int = 30) -> str:
         target = self._path(path, True)
         if target.suffix != ".py":
             raise Refused("Only .py files can be run this way.")
         self._allow(self._sources(".py"))
-        return self._run([self._python, str(target), *arguments.split()], typed_input, max(3, min(int(seconds), SECONDS)))
+        seconds = max(3, min(int(seconds), LONGEST))
+        return self._run([self._python, str(target), *arguments.split()], typed_input, min(seconds, SECONDS), seconds if seconds > SECONDS else 0)
 
     def run_tests(self) -> str:
         """Python tests, or those that package.json names."""
@@ -327,8 +376,12 @@ class Workspace:
             verdict, why = "ask", "uses Git settings of this project that can start a program"
         if verdict == "refuse":
             raise Refused(f"That command is refused for safety: it {why}. Do it a safer way, or ask the user to run it themselves.")
+        if verdict == "ask" and _SCRIPT.fullmatch(command) and not self._hinted:
+            self._hinted = True  # once: if it has a reason for the command, the user decides
+            raise Refused("Use run_python for that file. Then the user is not asked for each run, and a long one can go on in the background. It starts in the project folder.")
         if verdict == "ask":
-            if not self._confirm(Question(f"Mark wants to run a command in {self.root.name}.", command, why, self.outside)):
+            danger = (grave(command, bool(self.wary), (ROOT, FOLDER)) or ("Git" in why and self.wary and why)) if self.free() else why
+            if not (self._confirm if danger else self._ask)(Question(f"Mark wants to run a command in {self.root.name}.", command, danger or why, self.wary)):
                 raise Refused("The user did not allow that command. Try another way.")
         elif verdict == "project":
             self._allow(self._sources(".py"))
@@ -336,9 +389,9 @@ class Workspace:
                 self._script(command)
         elif verdict == "install" and not self._bring(re.sub(r"^\s*\w+\s+\w+", "", command), Question(f"May I run this in {self.root.name}? It {why}.", command)):
             raise Refused("The user does not want it installed. Use what is there.")
-        said = self._run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command])
+        said = self._run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command], most=LONGEST)
         if not _QUIET.fullmatch(command):
-            self.saw("what a command shows")
+            self.saw("the internet" if sends(command) else "a place outside the project" if "outside" in why else SHOWS)
         log.info("coworker command (%s): %s -> %s", verdict, command[:200], said.split("\n", 1)[0])
         return said
 
@@ -391,6 +444,34 @@ class Workspace:
         fine = "Traceback (most recent" not in trial and (trial.startswith("It was still running") or trial.startswith("Exit code 0"))
         return (f"Made {exe.name}, {exe.stat().st_size / 2**20:.0f} MB. " + ("It starts. " if fine else "But it ends with an error. ") + f"A trial of 12 seconds: {trial}"
                 + ("\nInside the .exe, find data files next to the code with Path(__file__).parent, and save the user's data next to sys.executable." if data or not fine else ""))
+
+    def look_at_picture(self, path: str) -> str:
+        """Show a picture of the project to the model, small enough for its memory."""
+        from PySide6.QtCore import QBuffer, Qt
+        from PySide6.QtGui import QImage, QImageReader
+
+        target = self._path(path, True)
+        if target.suffix.lower() not in (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"):
+            raise Refused("That is not a picture. For a video, save a few of its frames as one .png first and look at that.")
+        reader = QImageReader(str(target))
+        size = reader.size()
+        if size.isValid() and size.width() * size.height() > 60_000_000:
+            raise Refused("That picture is too large. Save a smaller copy and look at that.")
+        image = reader.read()
+        if image.isNull():
+            raise Refused("That file cannot be opened as a picture. It may be broken.")
+        about = f"{image.width()} x {image.height()} pixels."
+        tiny = image.scaled(32, 32).convertToFormat(QImage.Format.Format_Grayscale8)
+        light = [tiny.pixelColor(x, y).red() for x in range(32) for y in range(32)]
+        if max(light) - min(light) < 8:
+            about += f" Almost all of it is one plain {'white' if min(light) > 240 else 'black' if max(light) < 16 else 'colour'}, so something may be wrong."
+        if max(image.width(), image.height()) > 1280:
+            image = image.scaled(1280, 1280, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        buffer = QBuffer()
+        buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        self.pictures.append(base64.b64encode(bytes(buffer.data())).decode())
+        return about + "\nThe picture follows."
 
     def look_at_page(self, path: str) -> str:
         """Open a page of the project in an invisible browser: its errors and a picture."""

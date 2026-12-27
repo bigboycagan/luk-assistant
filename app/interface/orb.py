@@ -260,7 +260,7 @@ class Orb(QWidget):
         self._font.setFamilies(["Segoe Fluent Icons", "Segoe MDL2 Assets"])
         self._font.setPixelSize(round(size * 0.36))
         self.state, self.loaded = "loading", 0.0  # loaded is the share of LUK that is ready
-        self.mode = "luk"  # "mark" makes it gold, carries a code mark, and breathes livelier
+        self.mode = "luk"  # "mark" makes it gold, and carries a code mark. It breathes as calmly as LUK
         self.morph = 1.0  # in mark mode: the share that is gold. 0 is still LUK's blue. Driven over the real model-load time
         self.cloud, self.gold = Spring(0.0, 0.62), False  # how far it is the cloud of Focus, and whether the other end is Mark's gold and not LUK's blue
         self._way = self._last = 0.0
@@ -283,8 +283,6 @@ class Orb(QWidget):
         share = lambda per_second: 1 - math.exp(-per_second * dt)  # noqa: E731 - the same pace at every frame rate
         self._level += (goal - self._level) * share(26 if goal > self._level else 8)
         pace, deep = _BREATH.get(self.state, _BREATH["asleep"])
-        if self.mode == "mark":  # Mark is livelier than LUK's calm breath, so the eye tells the two apart by movement
-            pace, deep = pace * (1 + 0.7 * self.morph), deep * (1 + 0.15 * self.morph)
         self._pace += (pace - self._pace) * share(3)  # the rhythm changes gradually, and never jumps
         self._deep += (deep - self._deep) * share(3)
         breath = self.breath
@@ -311,8 +309,6 @@ class Orb(QWidget):
         self._colours = [mix(a, b, share(7)) for a, b in zip(self._colours, goals)]
         if not still:
             spin = {"asleep": 0.22, "off": 0.0, "thinking": 2.6, "loading": 1.2}.get(self.state, 0.5 + 1.2 * self._level)
-            if self.mode == "mark":
-                spin *= 1 + 0.6 * self.morph
             self._spin += (spin - self._spin) * share(4)
             self._turn += dt * self._spin
             self._phase += dt * self._pace

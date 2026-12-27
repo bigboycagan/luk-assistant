@@ -126,6 +126,7 @@ class Service:
         self.engine = Engine(s, self.mic, self.speaker, self.hearing, self.llm, self.voice, Toolbox(s, self.speaker, self.llm), WakeWord(), self._send, self._ready)
         self.engine.ear = self.ear
         self.engine.tools.screen.pointed = lambda x, y: self._send("pointed", (x, y))
+        self.engine.tools.screen.mark = lambda what: self._send("mark", what)
         self._set_desk()
         if self._closing.is_set():
             return

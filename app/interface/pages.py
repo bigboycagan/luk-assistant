@@ -182,6 +182,7 @@ class SettingsPage(Page):
         self.row(self.label(w["my_voice"]), button)
         if known:  # before that there is nobody to obey alone
             self.switch("only_me")
+        self.switch("focus_shows_first")
 
     def _autostart(self) -> Switch:
         button = Switch(autostart.enabled(), self.w["start_with_windows"])

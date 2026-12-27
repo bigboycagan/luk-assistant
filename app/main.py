@@ -45,7 +45,7 @@ class Shell(QObject):
         self.session.locked.connect(self.close_panel)
         self.session.shortcut.connect(self.toggle_panel)
         self.session.focus.connect(self.focus_key)
-        self._ring = None
+        self._ring = self._marks = None
         self._held = QTimer(self, interval=15)  # only while the shortcut of Focus is down
         self._held.timeout.connect(self._watch_key)
         self._pressed = 0.0
@@ -175,6 +175,13 @@ class Shell(QObject):
 
                 self._ring = self._ring or Ring()
                 self._ring.point(*data)
+            return
+        if kind == "mark":  # Focus draws on the screen, or clears it
+            if data or self._marks:
+                from app.interface.marks import Marks
+
+                self._marks = self._marks or Marks()
+                self._marks.put(data)
             return
         if kind == "control":
             if data == "focus":

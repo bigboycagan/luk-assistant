@@ -2,6 +2,7 @@
 
 "safe" only reads and runs at once. "project" and "install" need the same yes as LUK's own tools for that, which Full access
 gives. "ask" is always shown to the user first, and "refuse" never runs. In any doubt the answer is "ask".
+Only Full+ access lets an "ask" pass, and even then not what grave() names.
 """
 import ast
 import re
@@ -36,7 +37,7 @@ _ROOT = re.compile(r"(^|[\s=\"'])(/\s*$|/\*|[A-Za-z]:\\?(\s|$|\*)|~|\$HOME|\$env
 
 
 def _wipes_root(text: str) -> bool:
-    return bool(_WIPE.search(text) and _RECURSE.search(text) and _ROOT.search(text))
+    return bool(_WIPE.search(text) and _RECURSE.search(text) and (_ROOT.search(text) or _ROOT.search(text.replace("/", "\\"))))  # Windows takes both slashes
 
 # Signs that need the user's eyes first.
 _SUSPECT = [
@@ -57,7 +58,8 @@ _SUSPECT = [
 
 # Commands that only read or make an empty folder. Nothing else runs without a question.
 _READS = {"dir", "ls", "type", "cat", "echo", "pwd", "cd", "mkdir", "get-childitem", "gci", "get-content", "select-string",
-          "test-path", "where.exe", "whoami", "hostname", "ver", "tree", "findstr", "cls", "clear"}
+          "test-path", "where.exe", "whoami", "hostname", "ver", "tree", "findstr", "cls", "clear",
+          "get-process", "get-date", "start-sleep", "sleep", "select-object", "select", "sort-object", "measure-object", "format-table", "format-list"}
 _GIT = {"status", "diff", "log", "show", "add", "commit", "init", "blame", "ls-files", "rev-parse"}
 # These run code of the project itself, so they need the same yes as run_python and run_tests
 _RUNNERS = {"pytest": None, "dotnet": {"build", "test"}, "cargo": {"build", "test", "check"}, "go": {"build", "test", "vet"},
@@ -119,6 +121,45 @@ def classify(command: str, root: Path | None = None) -> tuple[str, str]:
         if order[verdict] > order[worst]:
             worst, reason = verdict, why
     return worst, reason
+
+
+# With Full+ access these work on files of this PC only. After Mark has read foreign text, any other command is shown first
+_LOCAL = _READS | {"move-item", "copy-item", "new-item", "rename-item", "remove-item", "move", "copy", "ren", "del", "rm", "mv", "cp", "start-process", "python", "py", "ffmpeg", "ffprobe", "magick", "node", "tar",
+                   "expand-archive", "compress-archive", "get-filehash", "out-null", "where-object", "stop-process"}
+_DELETES = re.compile(r"\b(?:rm|del|erase|ri|rd|rmdir|Remove-Item|Clear-\w+)\b|\bDelete\(", re.I)
+_WEB = re.compile(r"\w+://|\bwww\.", re.I)
+_TALKS = [re.compile(pattern, re.I) for pattern, why in _SUSPECT if "internet" in why or "remote" in why]
+_PRIVATE = [re.compile(pattern, re.I) for pattern, why in _SUSPECT if "secrets" in why]
+
+
+def sends(command: str) -> bool:
+    """Whether the command talks to the network, as far as its words show."""
+    return bool(_WEB.search(command)) or any(t.search(command) for t in _TALKS)
+
+
+def _in_sight(segment: str) -> bool:
+    """A plain local command, with nothing worked out inside it and no code on the line."""
+    words = segment.lower().split()
+    if words[0] in ("python", "py", "node") and (len(words) < 2 or words[1].startswith("-")):
+        return False
+    return _plain(segment) and (words[0] in _LOCAL or _segment_verdict(segment)[0] in ("safe", "project"))
+
+
+def grave(command: str, strangers: bool, own: tuple[Path, ...] = ()) -> str:
+    """Why the user is asked even with Full+ access, or "". strangers: Mark has read text that neither it nor the user wrote. own: LUK's folders."""
+    flat = command.replace("/", "\\").lower()
+    if any(str(p).lower() in flat or len(p.name) > 4 and p.name.lower() + "\\" in flat for p in own):
+        return "reaches LUK's own files"
+    if _DELETES.search(command) and (_ELSEWHERE.search(command) or re.search(r"[$({`]|::", _QUOTED.sub(" ", command))):
+        return "deletes files that may be outside the project, and they do not go to the Recycle Bin"
+    if strangers:
+        if sends(command):
+            return "downloads from or sends to the internet"
+        if any(t.search(command) for t in _PRIVATE):
+            return "touches secrets"
+        if not all(_in_sight(part) for part in _SPLIT.split(command) if part.strip()):
+            return "is not on the list of known safe commands"
+    return ""
 
 
 # What a Python file may import without a word to the user. Anything else is named in the question.

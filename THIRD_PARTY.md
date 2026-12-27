@@ -15,6 +15,8 @@ them from their makers, and each stays under its own licence.
 | CAM++ voice recognition from 3D-Speaker | Apache 2.0 |
 | Qt for Python (PySide6), the windows | LGPL 3.0 |
 | PyTorch | BSD style |
+| OpenCV, colours and shapes on the screen | Apache 2.0 |
+| pypdf, for PDF files | BSD |
 | uv, used by the installer | Apache 2.0 or MIT |
 
 If you pass on LUK together with these parts as one package, their terms apply to that package. This matters most for the GPL parts.

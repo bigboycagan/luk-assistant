@@ -131,11 +131,48 @@ class Reveal(QWidget):
             self.show_it(True, True)
 
 
-class Bubble(QWidget):
-    """What the user wrote: on the right, in a bubble."""
+class Hover(QWidget):
+    """Shows small buttons over itself while the pointer is there. They take no room."""
 
     def __init__(self):
         super().__init__()
+        self.tools: list[Icon] = []
+
+    def tool(self, glyph: str, name: str, act) -> Icon:
+        icon = Icon(glyph, name, 26, 9)
+        icon.setParent(self)
+        icon.hide()
+        icon.clicked.connect(lambda: act())
+        self.tools.append(icon)
+        return icon
+
+    def copier(self, name: str, text) -> None:
+        icon = self.tool(COPY, name, lambda: (QGuiApplication.clipboard().setText(text()), icon.show_as(CHECK, name), QTimer.singleShot(1400, icon, lambda: icon.show_as(COPY, name))))
+
+    def lay(self, right: int, top: int) -> None:
+        for icon in self.tools:
+            right -= 27
+            icon.move(right, top)
+            icon.raise_()
+
+    def enterEvent(self, _event) -> None:
+        for icon in self.tools:
+            icon.show()
+
+    def leaveEvent(self, _event) -> None:
+        for icon in self.tools:
+            icon.hide()
+
+
+class Bubble(Hover):
+    """What the user wrote: on the right, in a bubble, with the names of what was attached below it. It can be copied, and changed and sent again."""
+
+    def __init__(self, copy: str = "", edit: str = "", changed=None):
+        super().__init__()
+        self.words = self.files = ""
+        if changed:
+            self.tool("\ue70f", edit, lambda: changed(self))
+        self.copier(copy, lambda: self.words)
         self.text = say(size=11)
         self.text.setObjectName("bubble")
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -145,13 +182,15 @@ class Bubble(QWidget):
         row.addWidget(self.text)
 
     def set(self, text: str) -> None:
-        self.text.setText(text)
+        self.words, _, self.files = text.partition("\x1f")
+        self.text.setText("\n".join(filter(None, (self.words, self.files and f"[{self.files}]"))))
         self._fit()
 
     def _fit(self) -> None:
         most = max(120, round(self.width() * 0.8))
         wide = max(self.text.fontMetrics().horizontalAdvance(line) for line in self.text.text().split("\n")) + 30
         self.text.setFixedWidth(min(most, wide))
+        self.lay(self.width() - self.text.width() - 4, 9)
 
     def resizeEvent(self, event) -> None:
         self._fit()
@@ -198,17 +237,23 @@ def rich(text: str) -> str:
     return f'<div style="line-height:112%;">{text.replace(chr(10), "<br>")}</div>'
 
 
-class Message(QWidget):
+class Message(Hover):
     """What Mark says: plain words on the glass, with code in panels."""
 
     def __init__(self, copy: str):
         super().__init__()
-        self._copy, self._parts = copy, []
+        self._copy, self._parts, self.words = copy, [], ""
+        self.copier(copy, lambda: self.words)
         self._column = QVBoxLayout(self)
         self._column.setContentsMargins(0, 2, 0, 2)
         self._column.setSpacing(8)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.lay(self.width(), self.height() - 27)
+
     def set(self, text: str) -> None:
+        self.words = text
         parts, at = [], 0
         for found in FENCE.finditer(text):
             parts += [("words", text[at : found.start()].strip()), ("code", found[1], found[2].rstrip())]
@@ -332,11 +377,15 @@ class PlanBar(QWidget):
     def set(self, steps: list[str], done: set[int]) -> None:
         if (steps, done) == (self._steps, self._done):
             return
+        fresh = list(steps) != self._steps
         self._steps, self._done = list(steps), set(done)
         now = next((n for n in range(1, len(steps) + 1) if n not in done), 0)
         self.fold.tell(f"{len(done)}/{len(steps)}", steps[now - 1] if now else "\u2713")
         self._list.setText("".join(f'<div style="line-height:150%; color:{look.ink.muted if n in done else look.ink.text};">{"\u2713" if n in done else "\u2022"}&nbsp;&nbsp;{"<b>" if n == now else ""}{s.replace("&", "&amp;").replace("<", "&lt;")}{"</b>" if n == now else ""}</div>' for n, s in enumerate(steps, 1)))
         self.reveal.fresh()
+        if fresh and steps and not self.reveal.open:  # a new list shows itself, and the user can fold it
+            self.fold.turn(True)
+            self.reveal.show_it(True)
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -355,6 +404,10 @@ class Ask(QPlainTextEdit):
     """A box that grows with the text. Enter sends, Shift+Enter makes a new line."""
 
     sent = Signal()
+    given = Signal(object)  # files, a picture or a very long text that was pasted or dropped
+    tabbed = staticmethod(lambda: False)  # whether Tab was used up
+    pressed = staticmethod(lambda event: False)  # whether the page has used the key
+    LONG = 4000  # letters: a longer text that is pasted becomes a file
 
     def __init__(self):
         super().__init__()
@@ -376,9 +429,22 @@ class Ask(QPlainTextEdit):
         super().resizeEvent(event)
         self._grow()
 
+    def canInsertFromMimeData(self, source) -> bool:
+        return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:
+        if any(u.isLocalFile() for u in source.urls()) or source.hasImage() and not source.hasText() or len(source.text()) > self.LONG:
+            self.given.emit(source)
+        else:
+            super().insertFromMimeData(source)
+
     def keyPressEvent(self, event) -> None:
+        if self.pressed(event):
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             self.sent.emit()
+            return
+        if event.key() == Qt.Key.Key_Tab and self.tabbed():
             return
         super().keyPressEvent(event)
 

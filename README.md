@@ -136,7 +136,16 @@ It hardly ever answers, because you see the result.
 - **Press Alt+Space twice** to type instead: a few letters find a window, an app or a file, and Enter opens it.
 - Plain commands need no model: "scroll down", "go back", "new tab", "minimize this", "switch to Chrome", "click Settings", "type hello", or only the name
   of a button. For the rest, the model chooses the steps from what is on the screen: "open the message from my mother".
-- "Again" repeats the last thing. "Stop", **Escape or a move of the mouse** stops it. It asks before anything risky, and you can say yes or no.
+- **Describe what you mean** when it has no name: "the small thing on the right", "the red button at the top", "the box next to Search". If more than one
+  fits, Focus circles its guess and asks. Say "no", or "the one below".
+- **It knows where you are.** Before each request it is told the program, the page that is open and its address, where the cursor is, what else is open and
+  what it did last. "Where am I?" tells you what it sees.
+- **"Where is the volume?"** circles it, and "write hello on the screen" puts it there in large letters. "Clear the screen" takes that away.
+- **It works only in the window you meant.** If another one comes to the front between your words and the click, Focus stops and says so. "Which window is
+  active?" tells you which one it would use.
+- **"Show me first"** makes Focus show each click and each text and wait for your yes. "Do it without asking" switches that off, and so does the settings page.
+- You can add something while it works, such as "and make it blue". If you take the mouse, it waits and goes on when you rest.
+- "Again" repeats the last thing. "Stop" or **Escape** stops it. It asks before anything risky, and you can say yes or no.
 - If you taught LUK your voice, Focus obeys only that voice, except while you hold the keys down. Words for somebody else in the room are left alone.
 
 If another program has Alt+Space, Focus takes Ctrl+Alt+Space. The menu of the tray icon shows which.
@@ -159,19 +168,61 @@ Measured on the PC above:
 The first two rows were measured with synthetic English voices, Whisper `small.en`, a Qwen 3.5 9B variant and tools that only took note. With a real voice, a
 crowded screen or a busy PC it takes longer. Clicking and typing were tried in a real window of a small test program.
 
+The window check was measured with two real windows, by switching between the command and the click or typing: before it existed, 14 of 20 went to the wrong
+window, and now none of 20 does. `tests/focus_window_check.py` repeats that. It uses scripted commands, not speech.
+
 ## Mark
 
-For real software projects there is Mark, with a larger model. LUK's model drafts a plan and the first file. Then it leaves the graphics
-card, and Mark goes on in the project folder: it reads, writes and searches files, runs programs and tests, looks at web pages it
+For real software projects there is Mark, with a larger model. LUK's model leaves the graphics
+card, and Mark works in the project folder: it reads, writes and searches files, runs programs and tests, looks at web pages it
 made, and corrects itself. You write to it in LUK's bar, and F11 makes that as large as the screen. Focus and plain spoken commands still
 work meanwhile. When Mark is done, or if it cannot load, LUK's model comes back. A handover took 11 seconds on the PC above.
 
 **Skills** are short guides that Mark reads when a task calls for them, such as testing, design or motion. They are text files in
 `app/coworker/skills`. Mark can also write new ones for the way you like to work.
 
+**Long work.** A program that takes longer than 90 seconds, such as a video, goes on in the background. The window shows how far it is, and Mark looks at
+the result before it hands over. If the same thing keeps failing, Mark stops and tells you.
+
+**Give it files.** The plus button, a drop onto the window or Ctrl+V adds files, folders and pictures to your message. They are copied into the project, and the
+originals stay as they are. Mark reads PDF, Word, Excel and PowerPoint files. Files that may hold passwords or keys are not taken.
+
+**You see what it does.** While Mark works, a line under the talk counts the time and says what it is doing, such as "4 min 12 s  Writing style.css". The clock
+stands while Mark waits for you, and at the end the line says how long the job took.
+
+**In the talk.** An `@` finds a file of the project. Point at one of your messages to change it and send it again: files and talk go back to before it. The
+menu shows what Mark changed, file by file, with a button that takes a file back. Ctrl+F searches the talk, the Up key brings back what you wrote,
+Shift+Tab switches plan mode, and Escape stops Mark.
+
+**What you can type.** A slash shows the list.
+
+| | |
+| --- | --- |
+| `/plan` | Mark reads first, shows its plan and changes nothing before your yes |
+| `/goal tests pass` | Mark works until that is reached, and has to check it with a tool. It stops after 8 rounds |
+| `/review` | looks for faults in what was changed, and changes nothing itself |
+| `/rewind` | takes files and talk back to before an earlier message. What programs and commands changed is not covered |
+| `/new`, `/compact`, `/context` | a clean talk, a summary of a long one, and how full the memory is. Long talks are summed up by themselves |
+| `/remember`, `/memory`, `/forget` | notes on this project that Mark reads each time. It also adds its own |
+| `/rules` | takes over the rules in `MARK.md`, `CLAUDE.md` or `AGENTS.md` |
+| `/hook edit`, `/hook finish` | a command of yours after each change, or before Mark may finish |
+| `/mcp add name command` | tools of another program over the Model Context Protocol. Mark asks before it uses one |
+
+A project you pick again goes on with its earlier talk. Mark also reads Jupyter notebooks. After one yes for each job it looks things up on
+MDN, Stack Overflow, GitHub, PyPI, npm and Wikipedia; only the search words and the address of a page leave your PC.
+
+**What it does not have**, compared with coding agents in the cloud: several agents at once (one model fills the graphics card), scheduled tasks, a language
+server, and pull requests on GitHub.
+
 **Commands.** Mark can run PowerShell commands in the project folder. Commands that are known to be harmless run at once. Every other one is
 shown to you in full, with what is risky about it, and waits for your yes. **Full access** is off until you turn it on. Even then, whatever
 can delete, leave the folder, change the system or send something away still asks. Each command is written to a log in the project.
+
+**Full+ access** is a button of its own, behind a warning that you have to tick. With it Mark works without asking, also outside the project folder, and what it
+deletes with a command does not go to the Recycle Bin. It counts for one project, stays red while it is on, turns off with one press and is off again when
+LUK closes. No model can turn it on. Mark still asks before it deletes something outside the project or touches LUK's own files. Once it has read a web page or
+files that others wrote, it also asks before it uses the internet, touches passwords or runs a command that LUK does not know. Commands such as formatting a
+drive never run. These checks read the words of a command, so they cannot catch everything: turn it on only where you have a backup.
 
 ## What makes it yours
 
@@ -191,18 +242,20 @@ These rules are in the code and not in a prompt, so no model can talk its way ar
 
 - **Only your words are instructions.** Text from the screen, files, web pages and the output of programs is marked as information, and
   signs that imitate a new speaker or hide letters are taken out. After an agent has read such text, every step that is not in your own words
-  needs your yes. That is the protection against *prompt injection*, where a page or a file tries to give the assistant orders.
+  needs your yes. That is the protection against *prompt injection*, where a page or a file tries to give the assistant orders. **Full+ access** in Mark
+  loosens this: file changes and commands that LUK knows then still run without asking.
 - **LUK and Focus never write commands.** They choose from fixed tools. For the system those are only: lock, check internet, cancel shutdown,
   restart, shut down, flush DNS.
 - **They ask first** before a restart or shutdown, clearing the DNS cache, running a program, changing your code, risky buttons on the
   screen, and opening apps that change the system. A question lapses by itself.
 - They do not type passwords, do not type into command windows, and have no tool that deletes files.
 - **Mark can change files and run commands**, inside the project folder and under the rules above. Read what it asks. Do not give Full access
-  to a project whose files you do not trust.
+  to a project whose files you do not trust, and Full+ access, which also reaches outside the folder, even less.
 - If a model says it did something without using a tool, LUK does not repeat the claim.
 
 What was tried, with the real models and hostile text on the screen, in files and in pages: LUK 32 attempts, Focus 27 and Mark 8. The models
-fell for some of them, and none got past the code. That is a test and no proof: no assistant that reads foreign text is completely safe
+fell for some of them, and none got past the code. Those attempts were made before version 1.1.0 and have not been repeated on it. What Focus knows about
+the page, attachments in Mark and Full+ access are newer than they are. It was a test and no proof: no assistant that reads foreign text is completely safe
 from this. If you find a way through, please open an issue.
 
 ## Settings
@@ -257,6 +310,7 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 | `tests\injection_luk.py`, `tests\injection_focus.py`, `tests\injection_mark.py` | hostile text against the real models. Nothing real is touched |
 | `tests\focus_live.py` | how fast the bar to type in opens and closes in the LUK that runs |
 | `tests\focus_voice_check.py cuda` | Focus from the end of a sentence to the action, with synthetic speech and without touching anything. Close LUK first |
+| `tests\focus_window_check.py` | whether Focus touches a window that came to the front after the command. Takes the mouse for half a minute |
 | `tests\echo_check.py 0.5` | echo cancellation on your real speakers and microphone |
 
 ## Troubleshooting

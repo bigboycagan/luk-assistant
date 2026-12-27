@@ -153,6 +153,8 @@ class ModelServer:
             return "Mark's model file could not be read. It may be damaged, or too new for this llama.cpp."
         return "Mark stopped working."
 
+    on_call = staticmethod(lambda name, arguments: None)  # hears which tool is being written, with the first letters of its arguments
+
     def chat(self, messages: list[dict], tools: list[dict], effort: str, stop: threading.Event, on_text: Callable[[str, bool], None] = lambda text, thought: None,
              limit: int = 12000) -> Reply:
         """One answer, as it is written. on_text gets each piece, and whether it is only a thought."""
@@ -182,6 +184,8 @@ class ModelServer:
                         function = part.get("function") or {}
                         call["id"] = part.get("id") or call["id"]
                         call["name"] += function.get("name") or ""
+                        if len(call["arguments"]) < 400:
+                            self.on_call(call["name"], call["arguments"] + (function.get("arguments") or ""))
                         call["arguments"] += function.get("arguments") or ""
         except httpx.HTTPError as error:
             time.sleep(0.5)  # a crash shows a moment later

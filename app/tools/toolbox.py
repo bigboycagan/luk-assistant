@@ -58,7 +58,7 @@ _HINTS = [(re.compile(words, re.I), names) for words, names in (
 # What LUK may do without a word to the user even after it has read text of others: it only looks, plays or searches
 _FREE = {"search_web", "search_in_browser", "find_file", "get_system_stats", "get_gpu_stats", "get_running_processes", "get_time", "change_volume", "play_music", "play_online",
          "control_media", "stop_music", "look_at_screen", "scroll", "arrange", "check_this", "list_reminders", "list_tasks", "list_modes", "recall", "recall_talks", "briefing", "get_weather",
-         "tell_research", "research_and_brief", "research_topic", "cancel_research", "click"}  # click has its own question for anything that matters
+         "tell_research", "research_and_brief", "research_topic", "cancel_research", "point_at", "show_text", "clear_screen", "click"}  # click has its own question for anything that matters
 OUTSIDE = {"look_at_screen", "check_this", "tell_research", "find_file", "get_running_processes"}  # their answers hold text of others
 
 
@@ -134,6 +134,11 @@ class Toolbox:
             Tool("click", "Click a button, link or text in the window in front.", self.screen.click,
                  {"target": _text("Its name or the words on it")}, self.screen.confirm_click, step=True),
             Tool("type_text", "Type into the field that has the cursor.", self.screen.type_text, {"text": _text("Exactly what to type")}, step=True),
+            Tool("point_at", "Mark something on the screen to show the user where it is, without clicking it.", self.screen.point_at,
+                 {"how": _text("How", enum=["circle", "arrow", "box", "underline"]), "target": _text("Its name, or where it is")}, step=True),
+            Tool("show_text", "Write words on the screen itself, for 'write it on the screen'. Not for a field.", self.screen.show_text,
+                 {"text": _text("The words exactly as the user said them"), "colour": _text("Which colour", enum=["white", "red", "orange", "yellow", "green", "blue", "purple", "pink"])}, step=True),
+            Tool("clear_screen", "Take away what was marked or written on the screen.", self.screen.clear_screen, step=True),
             Tool("press_key", "Press a key or shortcut in the window in front.", self.screen.press_key,
                  {"key": _text("Which one", enum=list(KEYS))}, self.screen.confirm_key, step=True),
             Tool("scroll", "Scroll the window in front.", self.screen.scroll, {"direction": _text("Which way", enum=["up", "down"])}, step=True),

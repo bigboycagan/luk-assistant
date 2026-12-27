@@ -57,6 +57,7 @@ class Settings:
     max_steps: int = 8  # tool rounds for one request
     # Focus: does at once what it is told. Empty: LUK's model, which is already loaded
     focus_model: str = ""
+    focus_shows_first: bool = False  # Focus shows each click and each text, and waits for a yes
     focus_address: str = ""  # as llm_address, for Focus
     # The coworker: a large model for real software projects, run by llama.cpp while the small one steps aside. Paths are inside models/
     coworker_address: str = ""  # as llm_address, for Mark. Empty: the file below, run on this PC
