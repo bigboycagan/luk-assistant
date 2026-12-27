@@ -49,7 +49,7 @@ To remove LUK, choose Exit in its menu, turn off **Start with Windows** before t
 You need Python 3.12 and, for the models, [Ollama](https://ollama.com).
 
 ```powershell
-git clone <this repository> LUK-source
+git clone https://github.com/bigboycagan/luk-assistant.git LUK-source
 cd LUK-source
 pip install -r installer/requirements.txt
 python -m installer.steps C:\LUK          # the same steps without a window. Add "code" at the end for Mark
