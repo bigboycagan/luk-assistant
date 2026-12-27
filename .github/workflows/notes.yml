@@ -1,0 +1,20 @@
+# Puts docs/releases/<tag>.md on the page of that release whenever one of these files changes.
+name: Release notes
+on:
+  push:
+    branches: [main]
+    paths: ["docs/releases/**"]
+permissions:
+  contents: write
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for file in docs/releases/*.md; do
+            tag=$(basename "$file" .md)
+            if gh release view "$tag" > /dev/null 2>&1; then gh release edit "$tag" --notes-file "$file"; fi
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
