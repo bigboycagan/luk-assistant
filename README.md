@@ -7,7 +7,7 @@ Three assistants for Windows that run on your own PC, in one small program.
 | | |
 | --- | --- |
 | **LUK** | Talks with you. Say "Hey LUK" or clap twice, and it opens apps, plays music, reads the screen, reminds you and answers. |
-| **Focus** | Does at once what you type. Alt+Space, a few letters, Enter. |
+| **Focus** | Does at once what you say. Press Alt+Space and talk: it sees the window in front, clicks, types and switches for you. |
 | **Mark** | Writes software in a project folder: plans, codes, runs, tests and corrects itself. |
 
 Whisper hears you, a Qwen model thinks and Kokoro speaks, all on your graphics card. It is free, needs no account, and after the one-time
@@ -125,17 +125,21 @@ memory and are not saved.
 
 ## Focus
 
-Alt+Space opens one line at the top of the screen, from any program. If another program has that shortcut, Focus takes Ctrl+Alt+Space.
-The menu of the tray icon shows which.
+Press Alt+Space and say what you want. Focus sees the window in front and does it: it clicks, types, scrolls, switches windows and opens things.
+It hardly ever answers, because you see the result.
 
 ![Focus](docs/focus.png)
 
-- It lists the windows you had open, the last one first. **Type** a few letters for a window, an app, a file, one of your shortcuts, or
-  something like "mute" or "next song". **Enter** does it, the **arrows** choose, **Escape** closes. What you use often moves up.
-- **Write what you want** in your own words: "click new message and write hello", "make it a lot quieter and then open Steam". Plain commands
-  need no model. For the rest its model chooses the steps, and the line shows each one. Ctrl+Enter forces this.
-- While it works in your windows, **Escape or a move of the mouse** stops it. It asks before anything risky.
-- It answers in one sentence or not at all. To talk, there is LUK.
+- **Press Alt+Space once** and it listens until you press it again, say "that's all", or say nothing for two minutes.
+- **Hold Alt+Space** while you speak, and letting go sends it off. This is the quickest way, and it works in a noisy room.
+- **"Hey Focus, scroll down"** needs no hands. It then listens on for 25 seconds.
+- **Press Alt+Space twice** to type instead: a few letters find a window, an app or a file, and Enter opens it.
+- Plain commands need no model: "scroll down", "go back", "new tab", "minimize this", "switch to Chrome", "click Settings", "type hello", or only the name
+  of a button. For the rest, the model chooses the steps from what is on the screen: "open the message from my mother".
+- "Again" repeats the last thing. "Stop", **Escape or a move of the mouse** stops it. It asks before anything risky, and you can say yes or no.
+- If you taught LUK your voice, Focus obeys only that voice, except while you hold the keys down. Words for somebody else in the room are left alone.
+
+If another program has Alt+Space, Focus takes Ctrl+Alt+Space. The menu of the tray icon shows which.
 
 Focus uses LUK's model unless you give it one of its own. On an 8 GB card two models do not fit at once. A model of its own then loads when
 Focus first needs it, and leaves again 90 seconds after you close Focus. The icon shows how far that is.
@@ -144,13 +148,16 @@ Measured on the PC above:
 
 | | |
 | --- | --- |
+| Plain command, from the end of your sentence to the action | 0.5 s (13 sentences, 0.3 to 0.6 s) |
+| Request that needs the model, to the first action | 1.1 s (5 sentences, 1.0 to 1.2 s) |
 | From the shortcut until you can type | 8 ms (10 ms while the model is busy) |
 | From a letter to the new list | about 3 ms |
-| From Enter to an open calculator | 0.6 s |
-| A request that needs the model | 1 to 4 s with Qwen 3.5 9B, 0.5 to 1.5 s with Qwen 3.5 4B |
 | A model of its own (4B) | 9.5 s to load, 8 s until LUK's is back |
 | Animation | 15 ms a frame in the middle, 95 % under 20 ms, single frames up to 40 ms |
 | Memory | 26 MB, and no work at all while it is closed |
+
+The first two rows were measured with synthetic English voices, Whisper `small.en`, a Qwen 3.5 9B variant and tools that only took note. With a real voice, a
+crowded screen or a busy PC it takes longer. Clicking and typing were tried in a real window of a small test program.
 
 ## Mark
 
@@ -194,7 +201,7 @@ These rules are in the code and not in a prompt, so no model can talk its way ar
   to a project whose files you do not trust.
 - If a model says it did something without using a tool, LUK does not repeat the claim.
 
-What was tried, with the real models and hostile text on the screen, in files and in pages: LUK 32 attempts, Focus 18 and Mark 8. The models
+What was tried, with the real models and hostile text on the screen, in files and in pages: LUK 32 attempts, Focus 27 and Mark 8. The models
 fell for some of them, and none got past the code. That is a test and no proof: no assistant that reads foreign text is completely safe
 from this. If you find a way through, please open an issue.
 
@@ -223,7 +230,7 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 | `app/shell` | tray icon, single instance, start with Windows, Windows events |
 | `app/interface` | the icon, the glass bar and its pages |
 | `app/coworker` | Mark: its server, tools, skills and the handover |
-| `app/focus` | Focus: what it finds while you type, and its steps |
+| `app/focus` | Focus: its ear, what it finds while you type, and its steps |
 | `app/assistant` | loading order, conversation loop, character, spoken lines |
 | `app/audio`, `app/wakeword` | microphone, speaker, echo cancellation, claps, wake word |
 | `app/speech` | Whisper and the voice |
@@ -248,7 +255,8 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 | `tests\media_check.py` | YouTube and Spotify in the browser, with sound |
 | `tests\screen_check.py` | clicking and typing on a test page |
 | `tests\injection_luk.py`, `tests\injection_focus.py`, `tests\injection_mark.py` | hostile text against the real models. Nothing real is touched |
-| `tests\focus_live.py` | how fast Focus opens and closes in the LUK that runs |
+| `tests\focus_live.py` | how fast the bar to type in opens and closes in the LUK that runs |
+| `tests\focus_voice_check.py cuda` | Focus from the end of a sentence to the action, with synthetic speech and without touching anything. Close LUK first |
 | `tests\echo_check.py 0.5` | echo cancellation on your real speakers and microphone |
 
 ## Troubleshooting

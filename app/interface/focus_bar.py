@@ -1,6 +1,9 @@
-"""The bar of Focus: a line to type into, and below it what fits. It is made once when LUK starts, so that it only has to appear.
+"""How Focus looks. It is made once when LUK starts, so that it only has to appear.
 
-Everything works from the keyboard: type, choose with the arrows, Enter does it, Escape stops or closes. While a model works for Focus the
+Mostly it is a small sheet at the bottom of the screen that shows what it hears and does. That one takes neither the keyboard nor the mouse, so
+the user stays in their own window. The other form is a bar to type into, with what fits below it.
+
+In the bar everything works from the keyboard: type, choose with the arrows, Enter does it, Escape stops or closes. While a model works for Focus the
 bar folds to one line, lets the mouse through, and Escape stops it from any program.
 """
 import ctypes
@@ -21,6 +24,7 @@ from app.interface.orb import Orb
 from app.interface.pane import ROW, SHADE, Pane, take_keyboard
 from app.interface.words import words
 
+TALK = 440  # width while it listens
 WIDE, LINE, EDGE = 600, 42, 8  # width of the bar, height of a found line, and the space around them
 MOST = 7  # lines
 REPLY = 220  # the most that an answer opens
@@ -151,9 +155,11 @@ class FocusBar(Pane):
             buttons.addWidget(button)
         buttons.addStretch()
         self._open, self._tall = Spring(0.0, 0.2), Spring(0.0, 0.26)
+        self.voice, self._wide = False, WIDE  # whether it listens, or waits for the keyboard
         self.is_open, self._still, self._clock = False, not look.animations_on(), 0.0
         self._state, self._asked_at, self._until = "off", 0.0, 0.0
         self._folded, self._through, self._home = False, False, QPoint()
+        self._read = 0  # the last request whose answer is off the screen again
         self._before = 0  # the window that had the keyboard
         self.opened_in = 0.0  # milliseconds from the shortcut to the first picture, for the log and the tests
         self._begun = 0.0
@@ -183,14 +189,62 @@ class FocusBar(Pane):
         ink = self._ink
         self.setStyleSheet(style(ink) + f"QLineEdit, QLineEdit:focus {{ background: transparent; border: none; padding: 0; placeholder-text-color: {ink.muted}; }}")
 
+    @property
+    def ear(self):
+        return self._shell.service.ear
+
     def _most(self) -> tuple[int, int]:
         return WIDE, ROW + MOST * LINE + 2 * EDGE
 
     # Appearing and going
 
-    def open(self, came: str = "luk") -> None:
-        """came says whose icon turns into the cloud: "luk" or "mark"."""
+    def listen(self, came: str = "luk") -> bool:
+        """Show that Focus hears the user. False if there is no microphone."""
+        if not self.ear.on and not self.ear.open():
+            return False
         self._begun = time.perf_counter()
+        if self.is_open and not self.voice:  # it was the bar
+            self._hand_back()
+            self.hide()
+            self._open.value = self._open.speed = 0.0
+        fresh = not self.is_open
+        self.is_open = self.voice = True
+        self._wide, self._state = TALK, "off"
+        self._read = self.agent.rounds if self.agent.state in ("done", "failed", "off") else -1
+        self.orb.gold = came == "mark"
+        if fresh and self._open.value == 0:
+            self.orb.cloud.value = 0.0
+        self.orb.cloud.target = 1.0
+        free = (QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
+        self._home = QPoint(free.center().x() - self.width() // 2, free.bottom() - self.height() + SHADE - 22)
+        self.found.put([])
+        self.input.clear()
+        self.input.setReadOnly(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._pass_through(True)
+        self._open.target = 1.0
+        self._clock, self._still = time.perf_counter(), not look.animations_on()
+        self._start_glass()
+        self._lay()
+        self.show()
+        self.raise_()
+        self.refresh()
+        self._timer.start(16)
+        self.repaint()
+        self.opened_in, self._begun = 1000 * (time.perf_counter() - self._begun), 0.0
+        logging.getLogger("luk").info("focus: listens after %.0f ms", self.opened_in)
+        return True
+
+    def open(self, came: str = "luk", note: str = "") -> None:
+        """The bar to type into. came says whose icon turns into the cloud: "luk" or "mark"."""
+        self._begun = time.perf_counter()
+        if self.voice:
+            self.voice = self.is_open = False
+            self.ear.close()
+            self.hide()
+            self._open.value = self._open.speed = 0.0
+        self._wide = WIDE
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
         if self._later_state():
             self._come_forward()
             return
@@ -206,8 +260,9 @@ class FocusBar(Pane):
             self.input.clear()
             self._state = "off"
             self.input.setReadOnly(False)  # it may have closed while something still ran
-            self.input.setPlaceholderText(self.words["f_ask"])
+            self.input.setPlaceholderText(note or self.words["f_ask"])
             self.orb.state = "asleep"
+            self._pass_through(False)
             self._typed("", quick=True)
         self._come_forward()
 
@@ -235,6 +290,7 @@ class FocusBar(Pane):
     def dismiss(self) -> None:
         if self.is_open:
             self.is_open = False
+            self.ear.close()
             self._open.target = 0.0
             self._hand_back()
             self._pass_through(False)
@@ -287,7 +343,8 @@ class FocusBar(Pane):
     def escape(self) -> None:
         if self.agent.state in ("loading", "working"):
             self.agent.stop()
-            self.dismiss()
+            if not self.voice:
+                self.dismiss()
         elif self.agent.state == "asking" and self._state == "asking":
             self.agent.answer(False)
         elif self.input.text():
@@ -352,6 +409,12 @@ class FocusBar(Pane):
 
     def refresh(self) -> None:
         agent, before = self.agent, self._state
+        if self.ear.on and not self.voice:
+            self.listen()  # the user has called it by its name
+            return
+        if self.voice:
+            self._refresh_voice()
+            return
         if not self.is_open and agent.state != "asking":
             return
         self._state = state = agent.state
@@ -380,6 +443,38 @@ class FocusBar(Pane):
         self._aim()
         self._timer.start(16)
 
+    def _refresh_voice(self) -> None:
+        """What it hears, does, asks or has found out, in one line or a few."""
+        agent, ear, before, w = self.agent, self.ear, self._state, self.words
+        busy = agent.state in ("loading", "working")
+        state = agent.state if agent.state in ("loading", "working", "asking", "failed") or agent.state == "done" and agent.line and not agent.brief else "off"
+        if state in ("done", "failed") and ear.state == "hearing":
+            self._read = agent.rounds  # the user is speaking again
+        if state in ("done", "failed") and self._read == agent.rounds:
+            state = "off"
+        if not ear.on and not busy and state == "off" and not ear.note:
+            self.dismiss()
+            return
+        self._state = state
+        if busy != (before in ("loading", "working")):
+            self.stay.emit(busy)
+        if state in ("done", "failed") and before != state or ear.note:
+            self._until = time.monotonic() + max(SHOWN, 0.06 * len(ear.note or agent.line))
+        if state == "asking" and before != "asking":
+            self._asked_at = time.monotonic()
+        hears = ear.state == "hearing"
+        if busy and not hears:
+            line = w["f_loading"] if state == "loading" else agent.line or w["f_working"]
+        else:
+            line = ear.heard if ear.state == "writing" else w["f_hears" if hears else "f_listens"] if ear.on else agent.line
+        self.input.setPlaceholderText(line)
+        self.way_out.setText(w["f_stop"] if busy else w["f_let_go"] if ear.held else w["f_close"].format(self._shell.keys))
+        self.orb.state = "hearing" if hears else "thinking" if busy or ear.state == "writing" else "listening"
+        self.reply.setText(agent.question if state == "asking" else ear.note or (agent.line if state in ("done", "failed") else ""))
+        self._pass_through(state != "asking")  # its two buttons can be pressed
+        self._aim()
+        self._timer.start(16)
+
     def _pass_through(self, on: bool) -> None:
         """While Focus works in other windows its own must not catch the mouse."""
         if on == self._through:
@@ -393,29 +488,30 @@ class FocusBar(Pane):
 
     def _aim(self) -> None:
         self._folded = self._state in ("loading", "working")
-        talks = self._state in ("asking", "done", "failed") and bool(self.reply.text())
+        talks = (self._state in ("asking", "done", "failed") or self.voice) and bool(self.reply.text())
         if talks:
-            tall = min(REPLY, self.reply.heightForWidth(WIDE - 44)) + 24 + (42 if self._state == "asking" else 0)
+            tall = min(REPLY, self.reply.heightForWidth(self._wide - 44)) + 24 + (42 if self._state == "asking" else 0)
         else:
             tall = 0 if self._folded or not self.found.items else len(self.found.items) * LINE + 2 * EDGE - 4
         self._tall.target = float(tall)
         self.found.setVisible(not talks and not self._folded)
         self.reply.setVisible(talks)
         self.choice.setVisible(talks and self._state == "asking")
-        self.way_out.setVisible(self._folded)
+        self.way_out.setVisible(self._folded or self.voice)
         if self._still or self._open.value == 0:
             self._tall.value, self._tall.speed = self._tall.target, 0.0
 
     def _lay(self) -> None:
         shown = min(1.0, max(0.0, self._open.value))
         tall = round(self._tall.value)
-        self._body.setGeometry(SHADE, SHADE, WIDE, ROW + tall)
-        self._row.setGeometry(0, 0, WIDE, ROW)
+        wide = self._wide
+        self._body.setGeometry((self.width() - wide) // 2, self.height() - SHADE - ROW - tall if self.voice else SHADE, wide, ROW + tall)  # at the bottom it grows upwards
+        self._row.setGeometry(0, 0, wide, ROW)
         self.found.setGeometry(0, ROW, WIDE, MOST * LINE + 2 * EDGE)
-        words_tall = min(REPLY, self.reply.heightForWidth(WIDE - 44))
-        self.reply.setGeometry(22, ROW + 4, WIDE - 44, words_tall)
-        self.choice.setGeometry(22, ROW + words_tall + 14, WIDE - 44, 32)
-        spot = QPoint(self._home.x(), self._home.y() - (0 if self._still else round((1 - shown) * 10)))
+        words_tall = min(REPLY, self.reply.heightForWidth(self._wide - 44))
+        self.reply.setGeometry(22, ROW + 4, wide - 44, words_tall)
+        self.choice.setGeometry(22, ROW + words_tall + 14, wide - 44, 32)
+        spot = QPoint(self._home.x(), self._home.y() - (0 if self._still else round((1 - shown) * (-10 if self.voice else 10))))
         if spot != self.pos():
             self.move(spot)
         self.setWindowOpacity(shown)
@@ -446,6 +542,7 @@ class FocusBar(Pane):
             self._timer.stop()  # hidden: no more work
             self.hide()
             self.stop_glass()
+            self.voice = False
             return
         if self._view and self._clear < 1:
             self._clear = 1.0 if self._still else min(1.0, self._clear + dt / 0.14)
@@ -453,7 +550,12 @@ class FocusBar(Pane):
         part = self.agent.loaded
         if self.is_open:
             self.orb.cloud.target = 1.0 if part is None else 0.2 + 0.72 * part
-        self.orb.advance(dt, 0.0, 0.0, self._still)
+        self.orb.advance(dt, self._shell.service.levels()[0] if self.voice else 0.0, 0.0, self._still)
+        if self.voice:
+            if self.reply.text() and self._state != "asking" and time.monotonic() > self._until:
+                self.ear.note, self._read = "", self.agent.rounds
+                self.refresh()
+            return
         if self.is_open and self._state in ("done", "failed") and not self.isActiveWindow() and time.monotonic() > self._until and not self.underMouse():
             self.dismiss()
 

@@ -13,8 +13,10 @@ PHRASES = [
     ("HEY LUKE", 2.0, 0.15), ("HEY LOOK", 1.5, 0.2), ("HEY LUCK", 1.5, 0.2), ("HEY LUC", 1.5, 0.2),
     ("LUKE", 1.5, 0.3),
     ("DADDY'S HOME", 2.5, 0.08), ("DADDY IS HOME", 2.0, 0.1), ("DADDIES HOME", 2.0, 0.08), ("DADDY HOME", 2.0, 0.1), ("DADDY'S BACK", 2.0, 0.1),
+    ("HEY FOCUS", 2.0, 0.15), ("HEY FOLKS", 1.5, 0.25),
 ]
 ARRIVAL = "DADDY"  # how the phrases begin that greet LUK instead of calling it
+FOCUS = "HEY_FO"  # and those that call Focus
 
 
 class WakeWord:

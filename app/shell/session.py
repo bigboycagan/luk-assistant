@@ -55,6 +55,17 @@ class Session(QObject):
     def _register(self, number: int, held: int, key: int) -> bool:
         return bool(ctypes.windll.user32.RegisterHotKey(wintypes.HWND(int(self._window.winId())), number, held, key))
 
+    def focus_held(self) -> bool:
+        """Whether the shortcut of Focus is still down."""
+        key = next((k for name, _, k in _FOCUS if name == self.focus_keys), 0)
+        return bool(key and ctypes.windll.user32.GetAsyncKeyState(key) & 0x8000)
+
+    @staticmethod
+    def calm_menus() -> None:
+        """Alt that goes up alone would open the menu of the window in front. A key that means nothing, pressed in between, keeps it shut."""
+        for flags in (0, 2):
+            ctypes.windll.user32.keybd_event(0xE8, 0, flags, 0)
+
     def catch_escape(self, on: bool) -> None:
         """While Focus works in other windows, Escape stops it from there."""
         self._register(3, 0x4000, 0x1B) if on else ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(int(self._window.winId())), 3)

@@ -16,6 +16,13 @@ user.FindWindowW.restype = ctypes.c_void_p
 KEYS = {"alt": 0x12, "ctrl": 0x11, "space": 0x20, "esc": 0x1B, "enter": 0x0D}
 
 
+def bar_keys() -> None:
+    """Twice opens the bar to type in. Once would listen."""
+    press("alt", "space")
+    time.sleep(0.1)
+    press("alt", "space")
+
+
 def press(*keys) -> None:
     codes = [KEYS.get(k) or ord(k.upper()) for k in keys]
     for code in codes:
@@ -44,7 +51,7 @@ time.sleep(3)
 print(f"at rest: {luk.cpu_percent():.1f} % of one core, {luk.memory_info().rss / 2**20:.0f} MB for all of LUK")
 for _ in range(10):
     begun = time.perf_counter()
-    press("alt", "space")
+    bar_keys()
     until(lambda: user.IsWindowVisible(window))
     opens.append(1000 * (time.perf_counter() - begun))
     until(lambda: user.GetForegroundWindow() == window.value)
@@ -61,7 +68,7 @@ def calculators() -> int:
 
 
 if "--errand" in sys.argv and not calculators():
-    press("alt", "space")
+    bar_keys()
     time.sleep(0.25)
     for letter in "calculator":
         press(letter)
@@ -70,7 +77,7 @@ if "--errand" in sys.argv and not calculators():
     until(calculators, 8)
     print(f"Enter until the calculator runs: {1000 * (time.perf_counter() - begun):.0f} ms")
     time.sleep(2)
-    press("alt", "space")
+    bar_keys()
     time.sleep(0.25)
     for letter in "close calculator":
         press("space" if letter == " " else letter)

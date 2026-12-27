@@ -37,6 +37,7 @@ _SHELL = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "CEF-
 _TERMINALS = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe", "openconsole.exe", "wsl.exe", "bash.exe",
               "mintty.exe", "regedit.exe", "consent.exe"}
 _OFF_LIMITS = {"claude.exe", "consent.exe", "credentialuibroker.exe"}
+_NO_FIELD = {"ButtonControl", "CheckBoxControl", "RadioButtonControl", "HyperlinkControl", "MenuItemControl", "TabItemControl", "SliderControl"}
 _CHAT = re.compile(r"whatsapp|discord|telegram|messenger|instagram|gmail|outlook|mail|slack|teams|twitter|\bx\b|reddit|facebook", re.I)
 _SENSITIVE = re.compile(
     r"\b(delete|remove|erase|discard|format|reset|uninstall|install|buy|purchase|order|pay|checkout|subscribe|transfer|donate|send|submit|"
@@ -49,7 +50,7 @@ KEYS = {
     "left": "{Left}", "right": "{Right}", "page up": "{PageUp}", "page down": "{PageDown}", "home": "{Home}", "end": "{End}",
     "f5": "{F5}", "f11": "{F11}", "copy": "{Ctrl}c", "paste": "{Ctrl}v", "cut": "{Ctrl}x", "undo": "{Ctrl}z", "redo": "{Ctrl}y",
     "select all": "{Ctrl}a", "save": "{Ctrl}s", "find": "{Ctrl}f", "new tab": "{Ctrl}t", "close tab": "{Ctrl}w", "next tab": "{Ctrl}{Tab}",
-    "previous tab": "{Ctrl}{Shift}{Tab}", "back": "{Alt}{Left}", "forward": "{Alt}{Right}", "address bar": "{Ctrl}l",
+    "previous tab": "{Ctrl}{Shift}{Tab}", "back": "{Alt}{Left}", "forward": "{Alt}{Right}", "address bar": "{Ctrl}l", "top": "{Ctrl}{Home}", "bottom": "{Ctrl}{End}",
 }
 
 
@@ -97,6 +98,8 @@ class Screen:
         self._ask, self.language = ask, "English"
         self._found: tuple[str, Spot, int] | None = None  # what confirm() saw, so that click() hits the same thing
         self._typed_into = ""
+        self.acted = 0.0  # time.perf_counter() just before the last click, key or text
+        self.pointed: Callable[[int, int], None] = lambda x, y: None  # Focus shows where it clicks
         self.eyes = Eyes(self._front_handle)
 
     # Looking
@@ -320,7 +323,8 @@ class Screen:
             else:
                 spot, _ = self._locate(target)
             self.eyes.watch(8)
-            done = time.monotonic()
+            done, self.acted = time.monotonic(), time.perf_counter()
+            self.pointed(spot.x, spot.y)
             ua.Click(spot.x, spot.y, waitTime=0)
             self.eyes.settle(done)
             return f"Clicked {self._spoken(spot)}."
@@ -342,11 +346,13 @@ class Screen:
                 raise ToolError("Click where I should type first.")
             if field and field.ControlTypeName == "EditControl" and field.IsPassword:
                 raise ToolError("That is a password field. I leave those to you, sir.")
+            if field and field.ControlTypeName in _NO_FIELD:
+                raise ToolError("Nothing to type in has the cursor. Click the field first.")
             self._typed_into = f"{window.Name} {field.Name if field else ''}"
             # Pasted, because typing key by key goes wrong with other keyboard layouts. The clipboard is put back.
             before = ua.GetClipboardText()
             ua.SetClipboardText(text)
-            done = time.monotonic()
+            done, self.acted = time.monotonic(), time.perf_counter()
             ua.SendKeys("{Ctrl}v", interval=0.01, waitTime=0.12)  # the program needs a moment to fetch the text
             self.eyes.settle(done, longest=1.0)
             ua.SetClipboardText(before)
@@ -374,7 +380,7 @@ class Screen:
             if self._program(self._front()) in _TERMINALS:
                 raise ToolError("I don't type into command windows, sir.")
             self.eyes.watch(8)
-            done = time.monotonic()
+            done, self.acted = time.monotonic(), time.perf_counter()
             ua.SendKeys(KEYS[key], interval=0.01, waitTime=0)
             self.eyes.settle(done)
         return "Done."
@@ -382,17 +388,43 @@ class Screen:
     def scroll(self, direction: str) -> str:
         with ua.UIAutomationInitializerInThread():
             box, done = self._front().BoundingRectangle, time.monotonic()
+            self.acted = time.perf_counter()
             ua.SetCursorPos((box.left + box.right) // 2, (box.top + box.bottom) // 2)
             (ua.WheelUp if "up" in direction.lower() else ua.WheelDown)(6, interval=0.01, waitTime=0)
             self.eyes.settle(done, longest=1.0)
         return "Scrolled."
 
-    def visible(self, before: int = 0) -> str:
-        """What is in front now, for the next step of the model. before is the window that was in front, if another one should come."""
+    def spots(self) -> list[Spot]:
+        """What can be clicked, if the eyes have it ready. It never waits."""
+        ready = self.eyes.controls(self._front_handle())
+        return [Spot(*r) for r in ready] if ready else []
+
+    def arrange(self, how: str) -> str:
+        """Move the window in front."""
+        how = how.lower().strip()
+        with ua.UIAutomationInitializerInThread():
+            if how == "desktop":
+                self.acted = time.perf_counter()
+                ua.SendKeys("{Win}d", waitTime=0)
+                return "Done."
+            handle = self._front().NativeWindowHandle
+            self.acted = time.perf_counter()
+            if how in ("left", "right"):
+                ua.SendKeys("{Win}{%s}" % how.capitalize(), waitTime=0)
+            elif show := {"minimize": 6, "maximize": 3, "restore": 9}.get(how):
+                ctypes.windll.user32.ShowWindowAsync(wintypes.HWND(handle), show)
+            else:
+                raise ToolError(f"I can't do {how} with a window.")
+        return "Done."
+
+    def visible(self, before: int = 0, settle: bool = True) -> str:
+        """What is in front now, for the next step of the model. before is the window that was in front, if another one should come.
+        Without settle it is taken as it is, for a screen that nothing has just been done to."""
         until = time.monotonic() + (4 if before else 0)
         while before and self._front_handle() == before and time.monotonic() < until:
             time.sleep(0.05)
-        self.eyes.settle(time.monotonic(), react=0.25)
+        if settle:
+            self.eyes.settle(time.monotonic(), react=0.25)
         with ua.UIAutomationInitializerInThread():
             try:
                 window = self._window()

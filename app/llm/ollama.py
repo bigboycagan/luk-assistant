@@ -22,6 +22,7 @@ class OllamaChat:
         # num_ctx and num_gpu have to be the same in every call: a change makes Ollama reload the model
         self._writing = threading.Event()
         self._quiet: set[threading.Event] = set()  # stops the answers that nobody waits for
+        self._form: str | None | bool = False  # see _written; False: not looked up yet
         self.away = False  # Mark has the graphics card, and a request here would push it out
         self.holder = "Mark"  # who has it: "Mark" or "Focus"
         self.called: Callable[[], bool] = lambda: False  # asks a Mark that only waits to give the card back
@@ -72,11 +73,61 @@ class OllamaChat:
             raise OllamaError(f"Ollama has no model named {self._model}. Check llm_model in settings.json.")
         response.raise_for_status()
 
-    def read(self, messages: list[dict], tools: list[dict]) -> None:
-        """Let the model read this ahead, so that an answer that begins the same way starts sooner."""
-        body = self._body(messages, tools=tools, stream=False)
+    @property
+    def _written(self) -> str | None:
+        """What comes before an answer, if this is a model whose form of a conversation is known here, or None.
+
+        Then Focus writes the conversation itself. Ollama always closes it, and with some models everything after the last place that both
+        have in common is read once more, which is half a second for one new word."""
+        if self._form is False:
+            family = ""
+            try:
+                family = self._client.post("/api/show", json={"model": self._model}, timeout=5).json()["details"]["family"]
+            except (httpx.HTTPError, KeyError, ValueError):
+                pass
+            thinks = family.startswith(("qwen3", "qwen4"))
+            self._form = ("<think>\n\n</think>\n\n" if thinks else "") if family.startswith("qwen") else None
+        return self._form
+
+    def _raw(self, messages: list[dict], limit: int, form: str, closed: bool) -> dict:
+        def plain(text: str) -> str:  # Ollama reads these signs here, so no text may bring its own
+            return text.replace("<|", "< |")
+
+        prompt = "".join(f"<|im_start|>{m['role']}\n{plain(m['content'])}<|im_end|>\n" for m in messages)
+        prompt = f"{prompt}<|im_start|>assistant\n{form}" if closed else prompt.removesuffix("<|im_end|>\n")
+        return {"prompt": prompt, "raw": True, "options": {**self._options, "num_predict": limit, "temperature": 0.1, "stop": ["\n", "<|im_end|>"]}}
+
+    def read(self, messages: list[dict]) -> None:
+        """Let the model read this ahead. The last message may go on later, and then only the rest of it is new."""
+        body = self._body(messages, stream=False)
+        if (form := self._written) is not None:
+            del body["messages"]
+            self._client.post("/api/generate", json={**body, **self._raw(messages, 1, form, False)})
+            return
         body["options"] = {**self._options, "num_predict": 1}
         self._client.post("/api/chat", json=body)
+
+    def next_line(self, messages: list[dict], stop: threading.Event | None = None) -> str:
+        """One line of an answer, as quickly as it can be had. '' if stop is set meanwhile."""
+        body, path, line = self._body(messages, stream=True), "/api/chat", ""
+        if (form := self._written) is not None:
+            del body["messages"]
+            body, path = {**body, **self._raw(messages, 160, form, True)}, "/api/generate"
+        else:
+            body["options"] = {**self._options, "num_predict": 160, "temperature": 0.1}
+        with self._client.stream("POST", path, json=body) as response:
+            if response.status_code != 200:
+                raise OllamaError(response.read().decode("utf-8", "replace"))
+            for piece in response.iter_lines():
+                if stop and stop.is_set():
+                    return ""  # closing the connection stops the model
+                data = json.loads(piece)
+                if data.get("error"):
+                    raise OllamaError(data["error"])
+                line += data.get("response") or (data.get("message") or {}).get("content") or ""
+                if "\n" in line.lstrip():
+                    break
+        return line.strip().split("\n")[0].strip()
 
     def stream(self, messages: list[dict]) -> Iterator[str]:
         """Yield text as it is generated. Closing the generator stops the model."""

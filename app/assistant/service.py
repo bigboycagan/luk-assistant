@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from app.configuration.settings import Settings, load, save
 from app.focus.agent import FocusAgent
+from app.focus.ear import Ear
 
 log = logging.getLogger("luk")
 
@@ -47,6 +48,12 @@ class Hearing:
             raise self._error
         return self._model.transcribe(audio, lang)
 
+    def both(self, audio, complete) -> tuple[str, str]:
+        self._there.wait()
+        if self._error:
+            raise self._error
+        return self._model.readings(audio, complete)
+
 
 class Service:
     def __init__(self, send: Callable[[str, object], None]):
@@ -54,6 +61,7 @@ class Service:
         self.engine = self.mic = self.speaker = self.llm = self.voice = self.desk = None
         self.hearing = Hearing()
         self.focus = FocusAgent(self, lambda: self._send("focus", None))
+        self.ear = Ear(self, self.focus, lambda: self._send("focus", None))
         self.listening = True  # what the user wants. The microphone can still be missing
         self.mic_problem = ""
         self._connected: tuple = ()
@@ -116,6 +124,8 @@ class Service:
         self.voice = Voice(s)
         self._mind.wait()
         self.engine = Engine(s, self.mic, self.speaker, self.hearing, self.llm, self.voice, Toolbox(s, self.speaker, self.llm), WakeWord(), self._send, self._ready)
+        self.engine.ear = self.ear
+        self.engine.tools.screen.pointed = lambda x, y: self._send("pointed", (x, y))
         self._set_desk()
         if self._closing.is_set():
             return
@@ -243,6 +253,7 @@ class Service:
     def close(self, keep_mind: bool = False) -> None:
         """Stop listening first, then everything else. keep_mind leaves Qwen loaded for a restart."""
         self._closing.set()
+        self.ear.close()
         self.focus.close()
         if self.desk:
             self.desk.close()

@@ -57,7 +57,7 @@ _HINTS = [(re.compile(words, re.I), names) for words, names in (
 
 # What LUK may do without a word to the user even after it has read text of others: it only looks, plays or searches
 _FREE = {"search_web", "search_in_browser", "find_file", "get_system_stats", "get_gpu_stats", "get_running_processes", "get_time", "change_volume", "play_music", "play_online",
-         "control_media", "stop_music", "look_at_screen", "scroll", "check_this", "list_reminders", "list_tasks", "list_modes", "recall", "recall_talks", "briefing", "get_weather",
+         "control_media", "stop_music", "look_at_screen", "scroll", "arrange", "check_this", "list_reminders", "list_tasks", "list_modes", "recall", "recall_talks", "briefing", "get_weather",
          "tell_research", "research_and_brief", "research_topic", "cancel_research", "click"}  # click has its own question for anything that matters
 OUTSIDE = {"look_at_screen", "check_this", "tell_research", "find_file", "get_running_processes"}  # their answers hold text of others
 
@@ -137,6 +137,8 @@ class Toolbox:
             Tool("press_key", "Press a key or shortcut in the window in front.", self.screen.press_key,
                  {"key": _text("Which one", enum=list(KEYS))}, self.screen.confirm_key, step=True),
             Tool("scroll", "Scroll the window in front.", self.screen.scroll, {"direction": _text("Which way", enum=["up", "down"])}, step=True),
+            Tool("arrange", "Minimize, maximize or restore the window in front, put it on one half of the screen, or show the desktop.", self.screen.arrange,
+                 {"how": _text("What to do", enum=["minimize", "maximize", "restore", "left", "right", "desktop"])}, step=True),
             Tool("close_window", "Close a window or app.", self._close_window, {"name": _text("Its name, or 'this'")}, step=True),
             Tool("check_this", "Look at the error or the code on the user's screen, and explain what is wrong.", self._check_this, notice="Let me look."),
             Tool("write_program", "Write a new small program, script, game or web page and save it.", self.coder.write_program,

@@ -5,6 +5,7 @@ WORDS = {
         # Focus
         "f_ask": "What should be done?", "f_window": "Window", "f_app": "App", "f_link": "Shortcut", "f_action": "", "f_place": "", "f_do": "Do it",
         "f_open": "Open Focus", "f_stop": "Esc stops", "f_loading": "Getting ready", "f_working": "On it",
+        "f_listens": "Listening", "f_hears": "Go on", "f_close": "{} closes", "f_let_go": "Let go when done", "f_type": "Type to Focus", "f_deaf": "The microphone is off, so please type",
         "asleep": "Say \u201cHey LUK\u201d or type", "listening": "Listening", "hearing": "Listening",
         "thinking": "Thinking", "speaking": "Speaking", "off": "Not listening", "loading": "Waking up", "error": "Something went wrong", "no_mic": "No microphone",
         "ears": "microphone", "hearing_part": "speech", "voice": "voice", "mind": "Qwen", "still": "Still loading: {}",

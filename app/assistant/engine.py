@@ -28,7 +28,7 @@ from app.speech.sentences import SentenceSplitter
 from app.tools import router
 from app.tools.toolbox import OUTSIDE
 from app.wakeword.phrases import after_wake_word, arriving
-from app.wakeword.spotter import ARRIVAL
+from app.wakeword.spotter import ARRIVAL, FOCUS
 
 log = logging.getLogger("luk")
 BLOCK_SECONDS = BLOCK / 16000
@@ -121,6 +121,7 @@ class Engine:
         self._resting: bool | None = None  # what the interface was last told
         self._running = False
         self._thread: threading.Thread | None = None
+        self.ear = None  # of Focus. While it is open, the user talks to Focus and not to LUK
 
     # Control
 
@@ -241,6 +242,12 @@ class Engine:
                     self._reflect()
                 continue
             replying = self.replying
+            if self.ear and self.ear.on and not replying:
+                if self.ear.speaking or not self._tell_news():
+                    self.ear.hear(block, self._vad(block))
+                speech, voiced, early, called, arrived = [], 0.0, None, False, False
+                recent.clear()
+                continue
             if not replying and not voiced and not (speech and (called or self.awake)) and self._tell_news():
                 speech = []
                 continue
@@ -264,6 +271,9 @@ class Engine:
                 arrived = True  # Whisper has to agree before anything happens
                 if not self.awake and not replying:
                     speech = speech[-WAKE_CONTEXT:]
+            elif phrase.startswith(FOCUS):
+                if self.ear and self.ear.open([*(speech[-WAKE_CONTEXT:] or recent), block], named=True):
+                    continue
             elif phrase:
                 called = True
                 self._emit("called", None)

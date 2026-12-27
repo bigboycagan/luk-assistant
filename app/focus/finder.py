@@ -94,12 +94,20 @@ def windows() -> list[tuple[int, str, str]]:
 
 
 def go_to(handle: int) -> bool:
-    """Bring a window to the front. Focus is in front itself when it does this, so Windows allows it."""
+    """Bring a window to the front. Windows allows that to the program in front, and to the one that pressed the last key."""
     if not _user.IsWindow(handle):
         return False
     if _user.IsIconic(handle):
         _user.ShowWindow(handle, 9)
-    return bool(_user.SetForegroundWindow(handle))
+    if _user.SetForegroundWindow(handle) and front() == handle:
+        return True
+    _user.keybd_event(0xE8, 0, 0, 0)  # a key that means nothing to any program
+    _user.keybd_event(0xE8, 0, 2, 0)
+    _user.SetForegroundWindow(handle)
+    until = time.monotonic() + 0.3
+    while front() != handle and time.monotonic() < until:
+        time.sleep(0.005)
+    return front() == handle
 
 
 def fit(typed: str, title: str, more: str = "") -> float:
@@ -164,6 +172,17 @@ class Finder:
                 scored.append((score + min(14, self._habit(item)), item))
         scored.sort(key=lambda pair: -pair[0])
         return [item for _, item in scored[:most]]
+
+    def window(self, name: str) -> int:
+        """The open window that somebody means by this name, or 0."""
+        wanted = plain(name)
+        self.windows = [Item("window", title, os.path.basename(program).removesuffix(".exe"), handle, program) for handle, title, program in windows()]
+        for spoken in (wanted,):
+            app = next((app_id for words, app_id in ALIASES.items() if words == spoken), "")
+            scored = [(max(fit(spoken, i.about), fit(spoken, i.title) - 1, 80 if app and app in plain(i.about) else 0), -n, i.what) for n, i in enumerate(self.windows)] if spoken else []
+            if scored and max(scored)[0] >= 48:
+                return max(scored)[2]
+        return 0
 
     def _habit(self, item: Item) -> float:
         times, last = self._used.value.get(item.key, (0, 0))

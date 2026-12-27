@@ -165,6 +165,14 @@ class ApiChat(OllamaChat):
             if text := delta.get("content"):
                 yield text
 
+    def next_line(self, messages: list[dict], stop: threading.Event | None = None) -> str:
+        line = ""
+        for delta in self._pieces(messages, 400, 0.1, stop):
+            line += delta.get("content") or ""
+            if "\n" in line.lstrip():
+                break
+        return "" if stop and stop.is_set() else line.strip().split("\n")[0].strip()
+
     def choose_tool(self, messages: list[dict], tools: list[dict], stop: threading.Event | None = None) -> tuple[list[tuple[str, dict]], str]:
         found, words = {}, ""
         for delta in self._pieces(messages, max(1000, self._options["num_predict"]), self._options["temperature"], stop, tools=tools):

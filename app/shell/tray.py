@@ -96,6 +96,7 @@ class Tray(QSystemTrayIcon):
         first.setFont(font(10, 600))
         keys = getattr(shell.session, "focus_keys", "") if getattr(shell, "session", None) else ""
         menu.addAction(w["f_open"] + (f"\t{keys}" if keys else ""), shell.open_focus)
+        menu.addAction(w["f_type"], shell.type_focus)
         menu.addSeparator()
         listening = menu.addAction(w["listen_on" if service.listening else "listen_off"], lambda: shell.set_listening(not service.listening))
         listening.setEnabled("ears" not in service.loading)

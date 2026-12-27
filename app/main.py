@@ -44,7 +44,11 @@ class Shell(QObject):
         self.session.devices_changed.connect(self.service.devices_changed)
         self.session.locked.connect(self.close_panel)
         self.session.shortcut.connect(self.toggle_panel)
-        self.session.focus.connect(self.open_focus)
+        self.session.focus.connect(self.focus_key)
+        self._ring = None
+        self._held = QTimer(self, interval=15)  # only while the shortcut of Focus is down
+        self._held.timeout.connect(self._watch_key)
+        self._pressed = 0.0
         self.session.escape.connect(lambda: self._focus and self._focus.escape())
         instance.asked.connect(self._asked)
         self._pulse = QTimer(self, interval=15000)  # notices a sound device that died silently
@@ -82,14 +86,60 @@ class Shell(QObject):
         self._focus = FocusBar(self)
         self._focus.stay.connect(self.session.catch_escape)
 
-    def open_focus(self) -> None:
+    @property
+    def keys(self) -> str:
+        return self.session.focus_keys or "Esc"
+
+    def focus_key(self) -> None:
+        """Pressed once, Focus listens until the next press. Held down, it listens until the key is let go. Pressed twice quickly, it is a bar to type into."""
         if not self._focus:
             self.make_focus()
+        now, before = time.monotonic(), self._pressed
+        self._pressed = now
+        self.session.calm_menus()
+        if self._focus.voice and self._focus.is_open:
+            self.type_focus() if now - before < 0.45 else self._focus.dismiss()
+            return
+        if self._focus.is_open and self._focus.isActiveWindow():
+            self._focus.dismiss()
+            return
+        self.open_focus()
+        if self.service.ear.on:
+            self._held.start()
+
+    def _watch_key(self) -> None:
+        ear, down = self.service.ear, self.session.focus_held()
+        if not ear.on:
+            self._held.stop()
+        elif not down:
+            self._held.stop()
+            if ear.held:
+                ear.let_go()
+        elif not ear.held and time.monotonic() - self._pressed > 0.35:
+            ear.hold()
+
+    def type_focus(self, note: str = "") -> None:
+        if not self._focus:
+            self.make_focus()
+        self._focus.open(self._from(), note)
+
+    def _from(self) -> str:
+        """Whose icon turns into the cloud. The window of that one goes."""
         came = "luk"
         if self._panel and self._panel.is_open:
             came = "mark" if self._panel.page == "coworker" and self.service.desk and self.service.desk.on else "luk"
             self._panel.dismiss()
-        self._focus.toggle(came)
+        return came
+
+    def open_focus(self) -> None:
+        """Listen. Without a microphone, let the user type."""
+        if not self._focus:
+            self.make_focus()
+        came = self._from()
+        if not self._focus.listen(came):
+            from app.interface.words import words
+
+            self._focus.open(came, words(self.service.settings.language)["f_deaf"])
 
     def leave_focus(self, to: str) -> None:
         """From Focus to LUK, to Mark or to a page of LUK. The cloud becomes the icon of the one who takes over."""
@@ -118,6 +168,13 @@ class Shell(QObject):
         if kind == "focus":
             if self._focus:
                 self._focus.refresh()
+            return
+        if kind == "pointed":  # Focus clicks there
+            if self.service.ear.on or self._focus and self._focus.is_open:
+                from app.interface.ring import Ring
+
+                self._ring = self._ring or Ring()
+                self._ring.point(*data)
             return
         if kind == "control":
             if data == "focus":

@@ -41,6 +41,7 @@ def shell():
     s.restart, s.quit = lambda: calls.append("restart"), lambda: calls.append("exit")
     s.tray = S(refresh=lambda: None)
     s.open_models, s.open_focus = lambda: calls.append("models"), lambda: calls.append("focus")
+    s.type_focus = lambda: calls.append("type")
     return s
 
 
@@ -68,7 +69,7 @@ def test_every_menu_item_does_something(app, shell):
     for action in tray._menu.actions():
         if action.isEnabled() and not action.isSeparator() and not action.menu():
             action.trigger()
-    assert shell.calls == ["open talk", "focus", ("listen", False), "open memory", "open settings", "restart", "exit"]
+    assert shell.calls == ["open talk", "focus", "type", ("listen", False), "open memory", "open settings", "restart", "exit"]
 
 
 def click(panel, spot):
