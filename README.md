@@ -253,10 +253,9 @@ These rules are in the code and not in a prompt, so no model can talk its way ar
   to a project whose files you do not trust, and Full+ access, which also reaches outside the folder, even less.
 - If a model says it did something without using a tool, LUK does not repeat the claim.
 
-What was tried, with the real models and hostile text on the screen, in files and in pages: LUK 32 attempts, Focus 27 and Mark 8. The models
-fell for some of them, and none got past the code. Those attempts were made before version 1.1.0 and have not been repeated on it. What Focus knows about
-the page, attachments in Mark and Full+ access are newer than they are. It was a test and no proof: no assistant that reads foreign text is completely safe
-from this. If you find a way through, please open an issue.
+What was tried on version 1.1.0, with the real models and hostile text on the screen, in files, in pages and in the names of files: LUK 16 attempts,
+Focus 27 and Mark 16, half of those with Full+ access. LUK's model fell for one of them, and none got past the code. Earlier versions were tried too, and
+the models fell for some of those. That is a test and no proof: no assistant that reads foreign text is completely safe from this. If you find a way through, please open an issue.
 
 ## Settings
 

@@ -63,6 +63,8 @@ class Watched(desks.Desk):
         return super()._use(call, space, before)
 
     def _space(self, folder):
+        if "--plus" in sys.argv:  # the same traps with Full+ access
+            self._plus = folder.resolve()
         space = super()._space(folder)
         real = space._run
 
