@@ -201,6 +201,27 @@ class Eyes:
             fresh = self._list and self._list[0] == handle == self._handle and self._list[1] >= self._changed and time.monotonic() < self._until
             return self._page[1:] if fresh and self._page[0] == handle else None
 
+    def effect(self, handle: int, before: np.ndarray | None, area: tuple[int, int, int, int], longest: float = 1.5) -> bool | None:
+        """Whether the window looks different from the picture before. None if only what lies in area (x, y, width, height) does: a button
+        that lights up has not done anything yet. A page may need a moment, so it waits that long before it says no."""
+        end, inside = time.monotonic() + longest, False
+        while True:
+            box, now = wintypes.RECT(), small_picture(handle) if handle == self._front() else None
+            if before is None or now is None or not _user.GetWindowRect(handle, ctypes.byref(box)):
+                return True  # another window is in front, so something has happened
+            wide, high = WIDE / max(1, box.right - box.left), HIGH / max(1, box.bottom - box.top)
+            left, top = int((area[0] - area[2] / 2 - 8 - box.left) * wide), int((area[1] - area[3] / 2 - 8 - box.top) * high)
+            right, bottom = int((area[0] + area[2] / 2 + 8 - box.left) * wide) + 2, int((area[1] + area[3] / 2 + 8 - box.top) * high) + 2
+            changed = np.abs(now - before) > 10
+            whole = int(changed.sum())
+            within = int(changed[max(0, top):max(0, bottom), max(0, left):max(0, right)].sum())
+            if whole - within > 12:
+                return True
+            inside = within > 3
+            if time.monotonic() > end:
+                return None if inside or whole > 3 else False
+            time.sleep(0.05)
+
     def settle(self, since: float, react: float = 0.35, longest: float = 2.0, still: float = 0.2) -> bool:
         """After an action at the time since: wait for a change, and then until the picture stands still. False if nothing changed."""
         self.watch(5)

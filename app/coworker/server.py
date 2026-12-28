@@ -92,9 +92,31 @@ class Reply:
         return message
 
 
+# What every llama.cpp and every model file understands. Used when the faster way does not start
+def free_card() -> int:
+    """MiB that are really free on the graphics card. The model's own count leaves out what Windows keeps for other programs, half a gigabyte."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=6, creationflags=subprocess.CREATE_NO_WINDOW)
+        return int(out.stdout.split()[0])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0
+
+
+def fitted(options: list[str], free: int) -> list[str]:
+    """The options with a cache that fits beside LUK's ears and the other programs. Measured: with 6560 MiB free, 1400 run well and 1758 end in a crash."""
+    if "--moe-cache-fit" not in options or "--moe-cache-mib" in options or not free or free > 11000:
+        return options
+    room = min(free - 5160, 2400)
+    return [*options, "--moe-cache-mib", str(room)] if room >= 200 else list(PLAIN)
+
+
+PLAIN = ["-ngl", "99", "--n-cpu-moe", "32", "-t", "10", "-ub", "1024", "-b", "2048"]
+
+
 class ModelServer:
     def __init__(self, settings: Settings):
         self._settings = settings
+        self._options = list(settings.coworker_options)
         self._process: subprocess.Popen | None = None
         self._leash: _Leash | None = None
         self._client: httpx.Client | None = None
@@ -107,13 +129,34 @@ class ModelServer:
     def _command(self, port: int) -> list[str]:
         s = self._settings
         program, model, extra, eyes = files(s)
+        # On the card it would see faster, but then the experts have less room and it writes a third slower
         return [str(program), "-m", str(model), *(["--ple", str(extra)] if extra else []), *(["--mmproj", str(eyes), "--no-mmproj-offload"] if eyes else []),
-                "--host", "127.0.0.1", "--port", str(port), "--no-ui", "--jinja", "--parallel", "1", "-c", str(s.coworker_context), *s.coworker_options]
+                "--host", "127.0.0.1", "--port", str(port), "--no-ui", "--jinja", "--parallel", "1", "-c", str(s.coworker_context), *self._options]
 
     def start(self, stop: threading.Event, patience: float = 300) -> float:
         """Load the model. Returns how many seconds that took."""
         if not installed(self._settings):
             raise ServerError("The files of Mark are missing.")
+        self._options = fitted(list(self._settings.coworker_options), free_card())
+        try:
+            return self._load(stop, patience)
+        except ServerError as error:
+            if stop.is_set() or self._options == PLAIN:
+                raise
+            if "--moe-cache-mib" in self._options:  # something else took room on the card meanwhile
+                log.warning("Mark did not start (%s), so it tries again with less", error)
+                at = self._options.index("--moe-cache-mib") + 1
+                self._options[at] = str(max(200, int(self._options[at]) - 600))
+                try:
+                    return self._load(stop, patience)
+                except ServerError as error:
+                    if stop.is_set():
+                        raise
+                    log.warning("Mark did not start (%s), so it tries the plain way", error)
+            self._options = PLAIN
+            return self._load(stop, patience)
+
+    def _load(self, stop: threading.Event, patience: float) -> float:
         begun = time.perf_counter()
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
@@ -153,6 +196,7 @@ class ModelServer:
             return "Mark's model file could not be read. It may be damaged, or too new for this llama.cpp."
         return "Mark stopped working."
 
+    wrote = 0  # letters of the call that is being written
     on_call = staticmethod(lambda name, arguments: None)  # hears which tool is being written, with the first letters of its arguments
 
     def chat(self, messages: list[dict], tools: list[dict], effort: str, stop: threading.Event, on_text: Callable[[str, bool], None] = lambda text, thought: None,
@@ -160,7 +204,7 @@ class ModelServer:
         """One answer, as it is written. on_text gets each piece, and whether it is only a thought."""
         body = {"messages": messages, "tools": tools, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": limit, "reasoning_effort": effort,
                 "temperature": 0.6, "top_p": 0.95, "cache_prompt": True}
-        reply, calls = Reply(), {}
+        reply, calls, self.wrote = Reply(), {}, 0
         lines = self._lines(body)
         try:
             for data in lines:
@@ -187,6 +231,7 @@ class ModelServer:
                         if len(call["arguments"]) < 400:
                             self.on_call(call["name"], call["arguments"] + (function.get("arguments") or ""))
                         call["arguments"] += function.get("arguments") or ""
+                        self.wrote = len(call["arguments"])
         except httpx.HTTPError as error:
             time.sleep(0.5)  # a crash shows a moment later
             raise ServerError(self._reason() if not self.running else "The connection to Mark broke.") from error

@@ -28,7 +28,7 @@ from winrt.windows.storage.streams import DataWriter
 from app.focus import place
 from app.focus.finder import windows
 from app.tools.base import ToolError
-from app.tools.eyes import Eyes, Reader
+from app.tools.eyes import Eyes, Reader, small_picture
 
 log = logging.getLogger("luk")
 _CLICKABLE = {"ButtonControl", "HyperlinkControl", "MenuItemControl", "TabItemControl", "ListItemControl", "CheckBoxControl",
@@ -78,6 +78,7 @@ class Guess:
     spots: list[Spot]
     around: list[Spot]
     at: int = 0
+    clear: bool = False  # good enough to click at once if a wrong click does no harm
 
     @property
     def spot(self) -> Spot:
@@ -121,6 +122,7 @@ class Screen:
         self.acted = 0.0  # time.perf_counter() just before the last click, key or text
         self.expect = 0  # the window that Focus was told to work in. Nothing is pressed or typed if another one is in front
         self.strayed = False  # and that has just happened
+        self.tried: tuple[Guess, float] | None = None  # a guess that was clicked at once, and when
         self.guess: Guess | None = None  # shown to the user, who has not said yet whether it is right
         self.mark: Callable[[dict | None], None] = lambda what: None  # draws on the screen, None clears it
         self.pointed: Callable[[int, int], None] = lambda x, y: None  # Focus shows where it clicks
@@ -209,6 +211,7 @@ class Screen:
     def _called(title: str, program: str) -> str:
         """What a person calls the program. Store apps all run in the same one, so their title tells more."""
         name = re.sub(r"\.exe$", "", program, flags=re.I)
+        name = {"msedge": "Edge", "frostbrowser": "Frost", "winword": "Word", "powerpnt": "PowerPoint"}.get(name.lower(), name)
         return title[:80] if not name or name.lower() in ("applicationframehost", "explorer", "javaw", "python", "pythonw") else name[:1].upper() + name[1:]
 
     @staticmethod
@@ -378,7 +381,7 @@ class Screen:
                                   "Reply with the number only, or 0 if none of them clearly is.", limit=6)
                 if (m := re.search(r"\d+", reply)) and 0 < int(m.group()) <= len(names):
                     spot = next(s for s in controls if s.name == names[int(m.group()) - 1])
-                    self.guess = Guess(target, window.NativeWindowHandle, [spot], controls)  # compared by meaning only, so the user sees it first
+                    self.guess = Guess(target, window.NativeWindowHandle, [spot], controls, clear=True)  # compared by meaning only
                     return spot, window
             reply = self._ask(f'Is there a {target} in this picture? If not, reply {{"x": -1, "y": -1}}. If so, reply only with JSON '
                               '{"x": .., "y": ..} for its centre, on a 0-1000 scale.', image=self._encode(image), limit=40)
@@ -412,7 +415,13 @@ class Screen:
         best_ones = [s for m, s in found[:6] if m >= 0.25 * found[0][0]]
         log.info("described: %d fit, the best has %.2f, the next %.2f", len(best_ones), found[0][0], found[1][0] if len(found) > 1 else 0)
         if not place.certain(found) or not found[0][1].name or wish.name and place.likeness(wish.name, found[0][1].name) < 0.75:
-            self.guess = Guess(target, window.NativeWindowHandle, best_ones, [s for s in controls if s.kind != "text"] or best_ones)
+            fits = not wish.name or found[0][1].name and place.likeness(wish.name, found[0][1].name) >= 0.75
+            twins = [s for m, s in found if m >= 0.97 * found[0][0]]
+            same = len(twins) > 1 and found[0][0] >= 0.55 and len({plain(s.name) for s in twins}) == 1
+            if same:  # one of several that are alike: the biggest is the main one
+                best_ones = sorted(twins, key=lambda s: -s.w * s.h) + [s for s in best_ones if s not in twins]
+            clear = bool(fits and (same or found[0][0] >= 0.3 and (len(found) == 1 or found[1][0] <= 0.5 * found[0][0])))
+            self.guess = Guess(target, window.NativeWindowHandle, best_ones, [s for s in controls if s.kind != "text"] or best_ones, clear=clear)
         return best_ones[0]
 
     # Drawing on the screen
@@ -470,6 +479,13 @@ class Screen:
         self._show(self._found[1], "circle", "?")
         return self._spoken(self._found[1])
 
+    def recall_guess(self) -> bool:
+        """Take up the guess that was clicked just now, because the user says that it was the wrong one."""
+        if not self.tried or time.monotonic() - self.tried[1] > 20:
+            return False
+        self.guess, self.tried = self.tried[0], None
+        return True
+
     def next_guess(self, said: str = "") -> str | None:
         """It was not that one. said may tell where the right one is from there. The next question, or None if there is nothing else."""
         guess = self.guess
@@ -493,6 +509,9 @@ class Screen:
             spot, window = self._locate(target)
             self._found = target, spot, window.NativeWindowHandle
             terminal = self._program(window) in _TERMINALS
+        if self.guess and self.expect and not terminal and self.guess.clear and spot.name and spot.kind != "picture" and not (_SENSITIVE.search(spot.name) or _SENSITIVE.search(target)):
+            self.tried = self.guess, time.monotonic()  # Focus clicks and is corrected, sooner than asking each time
+            return None
         if self.guess and not terminal:
             return self.question_about(self.guess)
         if terminal or _SENSITIVE.search(spot.name) or _SENSITIVE.search(target):
@@ -519,10 +538,26 @@ class Screen:
             self.eyes.watch(8)
             self._stay()
             done, self.acted = time.monotonic(), time.perf_counter()
+            front = self._front_handle()
+            before, mouse = small_picture(front) if front else None, ua.GetCursorPos()
             self.pointed(spot.x, spot.y)
             ua.Click(spot.x, spot.y, waitTime=0)
             self.eyes.settle(done)
+            if before is not None and spot.kind in ("button", "hyperlink", "menuitem", "splitbutton", "text", "picture") and not self._did_something(front, before, spot, mouse):
+                return f"I clicked {self._spoken(spot) or 'it'}, but I see no change yet."
             return f"Clicked {self._spoken(spot)}." if spot.name else "Clicked it."
+
+    def _did_something(self, front: int, before: np.ndarray, spot: Spot, mouse: tuple[int, int]) -> bool:
+        """Whether a click has changed anything. A button that is only lit by the mouse has not done anything, so the mouse leaves it for that look."""
+        area = spot.x, spot.y, spot.w, spot.h
+        effect = self.eyes.effect(front, before, area)
+        if effect is None and ua.GetCursorPos() == (spot.x, spot.y):  # the user has not taken the mouse
+            if abs(mouse[0] - spot.x) <= spot.w and abs(mouse[1] - spot.y) <= spot.h:
+                return True  # it lay there before, so nothing can be told
+            ua.SetCursorPos(*mouse)
+            time.sleep(0.3)
+            effect = self.eyes.effect(front, before, area, 0.0)
+        return effect is not False
 
     @staticmethod
     def _spoken(spot: Spot) -> str:
@@ -626,6 +661,22 @@ class Screen:
             (ua.WheelUp if "up" in direction.lower() else ua.WheelDown)(6, interval=0.01, waitTime=0)
             self.eyes.settle(done, longest=1.0)
         return "Scrolled."
+
+    def to_tab(self, title: str) -> bool:
+        """Bring the tab of a browser with this title to the front. False if there is none."""
+        wanted = plain(re.sub(r"^\(\d+\) ", "", title))
+        if len(wanted) < 2:
+            return False
+        with ua.UIAutomationInitializerInThread():
+            tabs = [s for s in self._controls(self._front()) if s.kind == "tabitem" and not s.inside and len(name := plain(re.sub(r"^\(\d+\) ", "", s.name))) > 1 and (name.startswith(wanted[:60]) or wanted.startswith(f"{name} "))]
+            if not tabs:
+                return False
+            done, self.acted = time.monotonic(), time.perf_counter()
+            self._stay()
+            self.pointed(tabs[0].x, tabs[0].y)
+            ua.Click(tabs[0].x, tabs[0].y, waitTime=0)
+            self.eyes.settle(done)
+        return True
 
     def spots(self) -> list[Spot]:
         """What can be clicked, if the eyes have it ready. It never waits."""

@@ -11,8 +11,8 @@ Three assistants for Windows that run on your own PC, in one small program.
 | **Mark** | Writes software in a project folder: plans, codes, runs, tests and corrects itself. |
 
 Whisper hears you, a Qwen model thinks and Pocket TTS speaks, all on your own PC. It is free, needs no account, and after the one-time
-downloads no recording or conversation leaves the computer, unless you choose an API yourself. The weather needs your city and research
-needs its topic, so those two are sent to the services named below. Searches, songs and websites you ask for open in your browser as usual.
+downloads no recording or conversation leaves the computer, unless you choose an API yourself. The weather needs your city, research
+its topic and an exchange rate the two currencies, so those are sent to the services named below. Searches, songs and websites you ask for open in your browser as usual.
 
 ## What your PC needs
 
@@ -93,6 +93,8 @@ breathing icon.
 - "Set the volume to 30 percent." "Tell me my GPU temperature." "Status report."
 - "Good morning."
 - "What's the weather tomorrow?" "I live in London."
+- "What's 17 times 23?" "How much is 50 euros in dollars?" "What's my name?"
+- "Surprise me."
 - "Research thermal paste and brief me." "What did you find?" "Stop the research."
 - "Workshop mode." "Turn off workshop mode."
 - "Learn my voice." "Listen to everyone." "Only listen to me."
@@ -105,6 +107,12 @@ is wrong. If the file is yours, it offers to fix it. After your yes, it saves th
 
 **"Good morning"** gives the time, the weather, your reminders and open tasks, and starts your greeting song if you chose one.
 The weather comes from Open-Meteo. LUK asks for your city once.
+
+**Sums and exchange rates** are worked out or looked up, not guessed by the model. The rates are the daily ones of the European Central Bank, from
+frankfurter.dev.
+
+**"Surprise me"** does something small, and another thing each time: the sky over your city, a picture that paints itself, what happened on this
+day (from byabbe.se), where the space station is (from wheretheiss.at), or music you like.
 
 **"Research this and brief me"** works in the background for about a minute, longer if you keep talking to LUK, which goes first.
 It reads up to five sources and tells you the result, then offers to open its notes in `Documents\LUK Research`. Search engines
@@ -136,13 +144,17 @@ It hardly ever answers, because you see the result.
 - **Press Alt+Space twice** to type instead: a few letters find a window, an app or a file, and Enter opens it.
 - Plain commands need no model: "scroll down", "go back", "new tab", "minimize this", "switch to Chrome", "click Settings", "type hello", or only the name
   of a button. For the rest, the model chooses the steps from what is on the screen: "open the message from my mother".
-- **Describe what you mean** when it has no name: "the small thing on the right", "the red button at the top", "the box next to Search". If more than one
-  fits, Focus circles its guess and asks. Say "no", or "the one below".
+- **Describe what you mean** when it has no name: "the small thing on the right", "the red button at the top", "the box next to Search". If it is not
+  sure, Focus circles its guess and asks. If it is sure, it clicks at once, except where that could send, buy or delete something. Say "no, the other one" and it
+  takes the next.
 - **It knows where you are.** Before each request it is told the program, the page that is open and its address, where the cursor is, what else is open and
   what it did last. "Where am I?" tells you what it sees.
 - **"Where is the volume?"** circles it, and "write hello on the screen" puts it there in large letters. "Clear the screen" takes that away.
 - **It works only in the window you meant.** If another one comes to the front between your words and the click, Focus stops and says so. "Which window is
   active?" tells you which one it would use.
+- **It remembers its steps.** "Go back two steps", "take me back to the lamps", "open the one you just closed" and "what have you done so far" work. This memory is
+  gone when LUK closes.
+- **It notices when nothing happens.** If a click changes nothing on the screen, Focus says so, and "did it work?" gets an honest answer.
 - **"Show me first"** makes Focus show each click and each text and wait for your yes. "Do it without asking" switches that off, and so does the settings page.
 - You can add something while it works, such as "and make it blue". If you take the mouse, it waits and goes on when you rest.
 - "Again" repeats the last thing. "Stop" or **Escape** stops it. It asks before anything risky, and you can say yes or no.
@@ -176,13 +188,18 @@ window, and now none of 20 does. `tests/focus_window_check.py` repeats that. It 
 For real software projects there is Mark, with a larger model. LUK's model leaves the graphics
 card, and Mark works in the project folder: it reads, writes and searches files, runs programs and tests, looks at web pages it
 made, and corrects itself. You write to it in LUK's bar, and F11 makes that as large as the screen. Focus and plain spoken commands still
-work meanwhile. When Mark is done, or if it cannot load, LUK's model comes back. A handover took 11 seconds on the PC above.
+work meanwhile. When Mark is done, or if it cannot load, LUK's model comes back. A handover took 11 to 36 seconds on the PC above.
 
 **Skills** are short guides that Mark reads when a task calls for them, such as testing, design or motion. They are text files in
 `app/coworker/skills`. Mark can also write new ones for the way you like to work.
 
 **Long work.** A program that takes longer than 90 seconds, such as a video, goes on in the background. The window shows how far it is, and Mark looks at
 the result before it hands over. If the same thing keeps failing, Mark stops and tells you.
+
+**Ask while it works.** "What are you doing?" gets an answer at once, without disturbing the model. For something new and big, Mark first offers three directions.
+"Surprise me" leaves the choice to it.
+
+**It tries its pages.** Mark opens a page it made in Edge, without a window, looks at a picture of it, presses the buttons and mends what is dead or cut off.
 
 **Give it files.** The plus button, a drop onto the window or Ctrl+V adds files, folders and pictures to your message. They are copied into the project, and the
 originals stay as they are. Mark reads PDF, Word, Excel and PowerPoint files. Files that may hold passwords or keys are not taken.
@@ -242,7 +259,7 @@ These rules are in the code and not in a prompt, so no model can talk its way ar
 
 - **Only your words are instructions.** Text from the screen, files, web pages and the output of programs is marked as information, and
   signs that imitate a new speaker or hide letters are taken out. After an agent has read such text, every step that is not in your own words
-  needs your yes. That is the protection against *prompt injection*, where a page or a file tries to give the assistant orders. **Full+ access** in Mark
+  needs your yes. One exception: Focus may open an installed app that the text did not name. That is the protection against *prompt injection*, where a page or a file tries to give the assistant orders. **Full+ access** in Mark
   loosens this: file changes and commands that LUK knows then still run without asking.
 - **LUK and Focus never write commands.** They choose from fixed tools. For the system those are only: lock, check internet, cancel shutdown,
   restart, shut down, flush DNS.
@@ -310,6 +327,8 @@ you want to change. All names and defaults are in `app/configuration/settings.py
 | `tests\injection_luk.py`, `tests\injection_focus.py`, `tests\injection_mark.py` | hostile text against the real models. Nothing real is touched |
 | `tests\focus_live.py` | how fast the bar to type in opens and closes in the LUK that runs |
 | `tests\focus_voice_check.py cuda` | Focus from the end of a sentence to the action, with synthetic speech and without touching anything. Close LUK first |
+| `tests\focus_aware.py` | whether Focus knows where it is and what it did, with the real model on a desktop that is only simulated |
+| `tests\focus_trail_check.py` | going back and dead buttons in a real Edge window with its own pages. Takes the mouse for half a minute. Close LUK first |
 | `tests\focus_window_check.py` | whether Focus touches a window that came to the front after the command. Takes the mouse for half a minute |
 | `tests\echo_check.py 0.5` | echo cancellation on your real speakers and microphone |
 

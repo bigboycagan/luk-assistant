@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Untitled</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#111}canvas{position:fixed;inset:0;width:100%;height:100%}
+p{position:fixed;left:32px;bottom:26px;margin:0;padding:8px 14px;border-radius:8px;background:#0009;color:#fff;font:14px "Segoe UI",system-ui,sans-serif;transition:opacity 1s}</style></head><body><canvas id="c"></canvas><p id="p"></p>
+<script>
+const A=/*ABOUT*/{};
+let q=(A.seed||Date.now())%2147483646+1;const rnd=()=>(q=q*16807%2147483647)/2147483647;for(let i=0;i<9;i++)rnd();
+const sets=[['#f4ead7','#c8452d','#e9a23b','#24505c','#0f2a33'],['#10151c','#f2c14e','#f78154','#4d9078','#b4436c'],['#eef0e6','#1f4e3d','#7fa650','#e07a3f','#2b2d2a'],['#0c1626','#8ecae6','#ffb703','#fb8500','#e8eef4'],['#f7e8e0','#7a1f3d','#d9667b','#2f4858','#f0a868'],['#17130f','#d8c3a5','#e85a4f','#8e8d8a','#eae7dc']];
+const C=sets[Math.floor(rnd()*sets.length)],c=document.getElementById('c'),g=c.getContext('2d');let W,H;
+document.documentElement.lang='en';p.textContent='Move the mouse. S saves the picture, Space paints a new one.';setTimeout(()=>p.style.opacity=0,7000);
+const a=1+rnd()*2,b=1+rnd()*2,k=.0012+rnd()*.0022,tw=2+rnd()*4,ph=rnd()*9;let mx=-1e4,my=-1e4,D=[];
+function size(){W=c.width=innerWidth;H=c.height=innerHeight;g.fillStyle=C[0];g.fillRect(0,0,W,H);D=Array.from({length:Math.min(1600,W*H/900|0)},born)}
+function born(){const n=1+Math.floor(rnd()**1.4*4);return{x:rnd()*W,y:rnd()*H,l:60+rnd()*260,w:.5+rnd()**4*7,c:C[n]}}
+const flow=(x,y)=>tw*(Math.sin(x*k*a+ph)+Math.cos(y*k*b-ph)+.5*Math.sin((x+y)*k*1.7+ph*2));
+onpointermove=e=>{mx=e.clientX;my=e.clientY};onresize=size;size();
+onkeydown=e=>{if(e.key===' '){location.search="?"+Math.floor(rnd()*1e9)}if(e.key.toLowerCase()==='s'){const l=document.createElement('a');l.download='painting.png';l.href=c.toDataURL();l.click()}};
+const old=location.search.slice(1);if(old&&!window.done){window.done=1;q=+old%2147483646+1;for(let i=0;i<9;i++)rnd();const n=sets[Math.floor(rnd()*sets.length)];for(let i=0;i<5;i++)C[i]=n[i];size()}
+let t=0;function step(){t++;for(let i=0;i<D.length;i++){const d=D[i];let f=flow(d.x,d.y);const x=d.x-mx,y=d.y-my,r=Math.hypot(x,y);if(r<190)f+=(1-r/190)*2.6;const nx=d.x+Math.cos(f)*2,ny=d.y+Math.sin(f)*2;
+ g.globalAlpha=.55;g.strokeStyle=d.c;g.lineWidth=d.w*Math.min(1,d.l/40);g.lineCap='round';g.beginPath();g.moveTo(d.x,d.y);g.lineTo(nx,ny);g.stroke();d.x=nx;d.y=ny;
+ if(--d.l<0||nx<-20||ny<-20||nx>W+20||ny>H+20)D[i]=t<1500||r<400?born():{...born(),x:mx+(rnd()-.5)*160,y:my+(rnd()-.5)*160}}
+ requestAnimationFrame(step)}
+step();
+</script></body></html>

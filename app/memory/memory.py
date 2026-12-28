@@ -146,6 +146,9 @@ class Memory:
                 kept.remove(same[0])
             self._set(items=[*kept, {"kind": kind, "text": text, "at": _now(), "learned": learned}])
 
+    def tell_name(self) -> str:
+        return f"Your name is {self.name}, sir." if self.name else "You haven't told me your name yet, sir. Say: my name is, and then your name."
+
     def recall(self) -> str:
         known = [f"your name is {self.name}"] if self.name else []
         known += [to_second(i["text"]) for i in self.items if i["kind"] != "task"][-6:]

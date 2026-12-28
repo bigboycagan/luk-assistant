@@ -43,6 +43,9 @@ _OFFER = re.compile(r"(?:how (?:can|may) i (?:help|assist|be of).*|is there anyt
 _FLATTER = re.compile(r"^(?:luk[,\s]+)?(?:praise|flatter|compliment) me\b", re.I)
 _AND = re.compile(r"\s*,?\s*\b(?:and then|then|and)\b\s*", re.I)
 _MORE = re.compile(r"\b(?:and|then|after that|also)\b", re.I)
+_DO = re.compile(r"\b(?:open|close|play|type|write|press|click|search|set|turn|mute|tell)\b", re.I)
+_CHANGES = re.compile(r"\b(?:latest|newest|last|current(?:ly)?|right now|these days|this (?:year|week|season)|who(?:'s| is) the (?:president|prime minister|ceo|champion)|price of|how much (?:is|does))\b", re.I)
+_REMIND_AND = re.compile(r"(remind me .+?),? (?:and (?:then )?|then )((?:tell|open|play|turn|mute|pause|stop|close|set|what)\b.+)", re.I)
 _THEN = re.compile(r"\b(?:and then|then)\b", re.I)
 _FAILED = re.compile(r"\b(?:can't|cannot|could not|couldn't|don't know|no longer|found (?:no|nothing)|went wrong|not (?:installed|started|on)|has not|missing|need to know|I know no|have no|I'd rather not)\b", re.I)
 _SCREEN_WORK = {"click", "type_text", "press_key", "scroll"}
@@ -734,6 +737,8 @@ class Engine:
     def _several(self, text: str) -> list[tuple[str, dict]] | None:
         """'Open Steam and then the calculator' as plain commands, if each part is one and none depends on what the last brought up."""
         parts = [p for p in _AND.split(text.strip(" .!?")) if p]
+        if m := _REMIND_AND.fullmatch(text.strip(" .!?")):  # the reminder has its own "and"
+            parts = [p for p in m.groups() if p]
         if not 2 <= len(parts) <= 4:
             return None
         verb = re.match(r"(?:open|launch|start|close)\b", parts[0], re.I)
@@ -743,7 +748,7 @@ class Engine:
     def _work(self, turn: Turn, text: str, lang: str) -> None:
         """Let Qwen use tools step by step. After a step that shows something new, it sees the result and goes on."""
         schemas, done, asked = self.tools.schemas(text), [], False
-        several = bool(_MORE.search(text))
+        several = bool(_MORE.search(text) or ("," in text and len(_DO.findall(text)) > 1))
         mouse, alone, turn.request = None, False, text
         for _ in range(self.settings.max_steps):
             messages = self._messages(self._history[-1]["content"], lang, TOOL_RULES, alone) if self._history[-1]["role"] == "user" else \
@@ -807,7 +812,7 @@ class Engine:
                 break  # wait for the answer before doing anything else
             if tool and tool.quiet and arguments.get("action") != "pause":
                 turn.rest = True
-        if front and used[-1][0] != "look_at_screen" and not self.tools.gate.pending and _MORE.search(turn.request):  # the next step begins with open eyes
+        if front and used[-1][0] != "look_at_screen" and not self.tools.gate.pending and (_MORE.search(turn.request) or "," in turn.request):  # the next step begins with open eyes
             seen = "\n" + self.tools.screen.visible(front if used[-1][0].startswith("open_") else 0)
         turn.times["done"] = time.perf_counter()
         if not used:
@@ -931,8 +936,10 @@ class Engine:
     # Speaking
 
     def _messages(self, text: str, lang: str, extra: str = "", alone: bool = False) -> list[dict]:
+        dated = f"\n(Today is {time.strftime('%d %B %Y')}. What you learned ends well before that. Begin with \"As far as I know\", name the year you mean, and give no price or rate from memory.)" \
+            if not extra and _CHANGES.search(text) else ""
         return [{"role": "system", "content": self._character + extra}, *([] if alone else self._told(self._history[:-1])),
-                {"role": "user", "content": f"{text}\n{LANGUAGE_NOTE[lang]}{self.tools.memory.relevant(text)}{self.personal.note(text)}"}]
+                {"role": "user", "content": f"{text}\n{LANGUAGE_NOTE[lang]}{self.tools.memory.relevant(text)}{self.personal.note(text)}{dated}"}]
 
     @staticmethod
     def _told(history: list[dict]) -> list[dict]:

@@ -122,6 +122,8 @@ def play(song: str, stop: Callable[[], bool] = lambda: False, patience: float = 
     begun, before, old = time.monotonic(), None, []
     if threading.current_thread() is not threading.main_thread():
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+    if any((p.info["name"] or "").lower() == "spotify.exe" for p in psutil.process_iter(["name"])):
+        patience = min(patience, 9)  # only a Spotify that has to start first needs longer
     page = _Page()
     try:  # what the app still shows from the last search
         old = [row for row, _ in page.rows(table)] if (table := page.results()) else []

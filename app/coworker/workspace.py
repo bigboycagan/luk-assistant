@@ -18,9 +18,10 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from difflib import SequenceMatcher
 from pathlib import Path
 
-from app.coworker import lookup
+from app.coworker import browser, lookup
 from app.coworker.safeguard import acts, classify, git_runs, grave, sends
 from app.coworker.runs import LONGEST, Run, Runs, clock
 from app.memory.store import FOLDER, ROOT, Store
@@ -69,6 +70,61 @@ def recycle(path: Path) -> bool:
         return False
 
 
+def _alike(text: str, old: str, new: str) -> tuple[str, str]:
+    """The passage that was meant, when only the spaces at the beginning or end of lines differ, and the new lines moved in the same way."""
+    lines, wanted = text.split("\n"), old.strip("\n").split("\n")
+    bare = [w.strip() for w in wanted]
+    spots = [n for n in range(len(lines) - len(bare) + 1) if all(lines[n + k].strip() == b for k, b in enumerate(bare))] if any(bare) else []
+    if len(spots) == 1:
+        there = lines[spots[0]:spots[0] + len(bare)]
+        k = next(k for k, b in enumerate(bare) if b)
+        has, had = (len(s) - len(s.lstrip()) for s in (there[k], wanted[k]))
+        fresh = [("" if not s.strip() else there[k][:1] * (has - had) + s if has > had else s[min(had - has, len(s) - len(s.lstrip())):]) for s in new.strip("\n").split("\n")]
+        return "\n".join(there), "\n".join(fresh)
+    if len(spots) > 1:
+        raise Refused(f"The old text is there {len(spots)} times. Take in more of the lines around it.")
+    best = max(range(len(lines)), key=lambda n: sum(SequenceMatcher(None, lines[n + k].strip(), b).quick_ratio() for k, b in enumerate(bare[:6]) if b and n + k < len(lines)), default=0)
+    near = "\n".join(lines[max(0, best - 2):best + len(bare) + 3][:40])
+    raise Refused(f"The old text is not in the file. The most similar passage, from line {max(1, best - 1)}, is:\n{near}\nCopy the lines exactly as they are there.")
+
+
+def sheet(shots: list[bytes], wide: int) -> str:
+    """Pictures side by side in one, as base64 PNG: one large picture costs the model less than several."""
+    from PySide6.QtCore import QBuffer, Qt
+    from PySide6.QtGui import QImage, QPainter
+
+    images = [QImage.fromData(s) for s in shots]
+    if len(images) > 1:
+        rows, row, room = [], [], 0.0
+        for image in images:  # three desktop pictures in a row, phones as they fit
+            share = image.width() / image.height()
+            if row and room + share > 3.4:
+                rows, row, room = [*rows, row], [], 0.0
+            row, room = [*row, image], room + share
+        rows.append(row)
+        placed, y = [], 0
+        for row in rows:
+            high = int(min((wide - 8 * (len(row) - 1)) / sum(i.width() / i.height() for i in row), 520))
+            x = 0
+            for image in row:
+                small = image.scaledToHeight(high, Qt.TransformationMode.SmoothTransformation)
+                placed.append((x, y, small))
+                x += small.width() + 8
+            y += high + 8
+        whole = QImage(wide, y - 8, QImage.Format.Format_RGB32)
+        whole.fill(Qt.GlobalColor.magenta)  # a colour that no page has, so that the pictures do not run into each other
+        painter = QPainter(whole)
+        for x, y, small in placed:
+            painter.drawImage(x, y, small)
+        painter.end()
+    else:
+        whole = images[0].scaledToWidth(min(wide, images[0].width()), Qt.TransformationMode.SmoothTransformation)
+    buffer = QBuffer()
+    buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+    whole.save(buffer, "PNG")
+    return base64.b64encode(bytes(buffer.data())).decode()
+
+
 class Workspace:
     def __init__(self, root: Path, ask: Callable[[str], bool], stop: threading.Event, confirm: Callable[[str], bool] | None = None,
                  said: Callable[[], str] = lambda: "", kept: Store | None = None, called: Callable[[], bool] = lambda: False, show: Callable[[Run], None] = lambda run: None,
@@ -87,6 +143,10 @@ class Workspace:
         self._may_run = False  # one yes covers the runs of one job
         self._approved: set[str] = set()  # sources with a second look that the user allowed
         self.changed: list[str] = []
+        self.unseen: set[str] = set()  # changed since the work was last looked at or run
+        self.faults: list[str] = []  # what the last look found
+        self.broken: list[str] = []  # what went wrong when the page was last used
+        self.tried = False  # a page was used, not only looked at
         self.pictures: list[str] = []  # base64 PNG that the last tool wants to show
         self.points = None  # keeps each file as it was before a message of the user
         self._copies = self.root / OWN / "before" / time.strftime("%Y-%m-%d_%H%M%S")
@@ -178,16 +238,16 @@ class Workspace:
             raise Refused("That is not a text file.")
         return data.decode("utf-8-sig", "replace").replace("\r\n", "\n")
 
-    def read_file(self, path: str, first_line: int = 1, lines: int = 250) -> str:
+    def read_file(self, path: str, first_line: int = 1, lines: int = 500) -> str:
         target = self._path(path, True)
         try:
             text = {".pdf": lookup.pdf, ".ipynb": lookup.notebook, ".docx": lookup.office, ".xlsx": lookup.office, ".pptx": lookup.office}.get(target.suffix.lower(), self._text)(target).split("\n")
         except (ValueError, AttributeError) as error:
             raise Refused(f"That file cannot be read: {error}") from error
         first = max(1, int(first_line))
-        part = text[first - 1 : first - 1 + max(1, min(int(lines), 400))]
+        part = text[first - 1 : first - 1 + max(1, min(int(lines), 800))]
         more = f"\n[{len(text)} lines in all]" if len(part) < len(text) else ""
-        return _cut("\n".join(f"{n}\t{line}" for n, line in enumerate(part, first))) + more
+        return _cut("\n".join(f"{n}\t{line}" for n, line in enumerate(part, first)), 26000) + more  # in one go: each further round costs more than the room
 
     def search(self, words: str, pattern: str = "*") -> str:
         try:
@@ -233,22 +293,27 @@ class Workspace:
             self._made.set({**made, str(self.root): {**made.get(str(self.root), {}), name: hashlib.sha256(path.read_bytes()).hexdigest()}})
         if name not in self.changed:
             self.changed.append(name)
+        self.unseen.add(name)
         fault = problem(text, path.suffix[1:]) if path.suffix in (".py", ".html") else None
         return f"\nWarning: {fault}" if fault else ""
 
     def write_file(self, path: str, content: str) -> str:
         target = self._path(path)
         new = not target.exists()
+        was = "" if new else target.read_text(encoding="utf-8", errors="replace")
+        same = len(was) > 5000 and SequenceMatcher(None, was.splitlines(), content.splitlines(), autojunk=False).ratio() > 0.6
         fault = self._save(target, content, not self.wary)
-        return f"{'Created' if new else 'Replaced'} {self._name(target)}, {len(content.splitlines())} lines.{fault}"
+        return f"{'Created' if new else 'Replaced'} {self._name(target)}, {len(content.splitlines())} lines.{fault}" + ("\nMost of it is as it was. Next time change only the lines that differ, with edit_file: that is many times faster." if same else "")
 
-    def edit_file(self, path: str, old: str, new: str) -> str:
+    def edit_file(self, path: str, old: str, new: str, every: str = "") -> str:
         target = self._path(path, True)
         text = self._text(target)
-        if not old or (times := text.count(old)) == 0:
-            raise Refused("The old text is not in the file. Read the file again and copy the lines exactly, without the line numbers.")
-        if times > 1:
-            raise Refused(f"The old text is there {times} times. Take in more of the lines around it.")
+        if not old:
+            raise Refused("Give the old lines that are to be replaced.")
+        if (times := text.count(old)) == 0:
+            old, new = _alike(text, old, new)
+        elif times > 1 and not every:
+            raise Refused(f"The old text is there {times} times. Take in more of the lines around it, or set every to yes to change all of them.")
         fault = self._save(target, text.replace(old, new), not self.wary)
         return f"Changed {self._name(target)}.{fault}"
 
@@ -284,7 +349,7 @@ class Workspace:
         if any("network" in what for what in found):
             self.saw("what the program fetches")
         mark = json.dumps(found, sort_keys=True)  # another file or another address is a new question
-        if found and mark not in self._approved:
+        if found and mark not in self._approved and not any(self._within(found, old) for old in self._approved):
             told = " and ".join(f"{what} ({'; '.join(where[:5])})" if any(where) else what for what, where in sorted(found.items()))
             mild = set(found) <= {"deletes files", "reaches files outside the project", "uses parts that I do not know as harmless"}
             if self.free() and {"deletes files", "reaches files outside the project"} <= set(found):
@@ -294,6 +359,14 @@ class Workspace:
             if not ask(f"The code in {self.root.name} {told}. Shall I run it anyway?"):
                 raise Refused("The user does not allow this run. Change the code so that it does not need that, or finish without running it.")
             self._approved.add(mark)
+
+    @staticmethod
+    def _within(found: dict, approved: str) -> bool:
+        """Whether one yes from before already covered all of this. Parts of several answers do not add up to one."""
+        if not approved.startswith("{"):
+            return False
+        old = json.loads(approved)
+        return all(what in old and set(where) <= set(old[what]) for what, where in found.items())
 
     def _sources(self, ending: str) -> list[Path]:
         found = [p for p in self._all() if p.suffix.lower() in (ending, ending + "w")]
@@ -350,18 +423,23 @@ class Workspace:
         found[1].end("You ended it.")
         return f"Run {found[0]} is ended."
 
+    def _ran(self) -> None:
+        self.unseen = {p for p in self.unseen if not p.endswith((".py", ".pyw"))}
+
     def run_python(self, path: str, arguments: str = "", typed_input: str = "", seconds: int = 30) -> str:
         target = self._path(path, True)
         if target.suffix != ".py":
             raise Refused("Only .py files can be run this way.")
         self._allow(self._sources(".py"))
         seconds = max(3, min(int(seconds), LONGEST))
+        self._ran()
         return self._run([self._python, str(target), *arguments.split()], typed_input, min(seconds, SECONDS), seconds if seconds > SECONDS else 0)
 
     def run_tests(self) -> str:
         """Python tests, or those that package.json names."""
         if list(self.root.glob("**/test*.py")) or list(self.root.glob("**/*_test.py")):
             self._allow(self._sources(".py"))
+            self._ran()
             has = subprocess.run([self._python, "-c", "import pytest"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
             return self._run([self._python, "-m", *(["pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"] if has else ["unittest", "discover", "-v"])])
         if (self.root / "package.json").exists() and (npm := shutil.which("npm.cmd")):
@@ -372,6 +450,8 @@ class Workspace:
     def run_command(self, command: str) -> str:
         """Run a PowerShell command in the project. A fixed safety check decides: safe runs, unusual is shown to the user, dangerous is refused."""
         verdict, why = classify(command, self.root)
+        if re.search(r"\b(?:python|pytest|py)\b", command):
+            self._ran()
         if verdict in ("safe", "project") and re.search(r"\bgit\b", command, re.I) and (self.root / ".git").exists() and git_runs(self.root):
             verdict, why = "ask", "uses Git settings of this project that can start a program"
         if verdict == "refuse":
@@ -473,22 +553,106 @@ class Workspace:
         self.pictures.append(base64.b64encode(bytes(buffer.data())).decode())
         return about + "\nThe picture follows."
 
-    def look_at_page(self, path: str) -> str:
-        """Open a page of the project in an invisible browser: its errors and a picture."""
+    def _page(self, path: str) -> tuple[Path, list[str]]:
         target = self._path(path, True)
-        if target.suffix not in (".html", ".htm"):
+        if target.suffix.lower() not in (".html", ".htm"):
             raise Refused("Only .html files can be looked at this way.")
         self._allow([])
-        edge = next((p for p in (Path(os.environ.get(v, "")) / "Microsoft/Edge/Application/msedge.exe" for v in ("ProgramFiles(x86)", "ProgramFiles")) if p.exists()), None)
-        if not edge:
+        if not browser.edge():
             raise Refused("There is no browser for this.")
+        return target, ["--disable-gpu", "--mute-audio", "--no-first-run", "--hide-scrollbars", "--proxy-server=http://127.0.0.1:9", f"--proxy-bypass-list={_SHELVES};<-loopback>",
+                        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--enable-unsafe-swiftshader"]
+
+    def look_at_page(self, path: str) -> str:
+        """Open a page of the project in an invisible browser: its errors, what a careful eye would find, and pictures on a desktop and a phone."""
+        target, flags = self._page(path)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-            picture = Path(folder) / "page.png"
-            said = self._run([str(edge), "--headless=new", "--disable-gpu", "--mute-audio", "--no-first-run",
-                              "--proxy-server=http://127.0.0.1:9", f"--proxy-bypass-list={_SHELVES};<-loopback>", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", f"--user-data-dir={folder}\\profile", "--window-size=1100,750",
-                              "--virtual-time-budget=4000", "--enable-logging=stderr", "--v=0", f"--screenshot={picture}", target.as_uri()], seconds=40)
-            faults = re.findall(r'CONSOLE[^\]]*\]\s*(".*?), source: .*?\((\d+)\)', said)
-            if picture.exists():
-                self.pictures.append(base64.b64encode(picture.read_bytes()).decode())
-        return ("Messages in the browser's console:\n" + "\n".join(f"line {line}: {text}" for text, line in faults[:20]) if faults else "No errors in the browser's console.") + (
-            "\nThe picture of the page follows." if self.pictures else "\nThere is no picture.")
+            try:
+                page = browser.Browser(Path(folder), flags, self._stop)
+            except (browser.Gone, OSError) as error:
+                raise Refused(f"The browser did not open: {error}") from error
+            try:
+                page.size(1280, 800)
+                page.open(target.as_uri())
+                first = page.shot()
+                found = page.audit()
+                page.reveal()
+                high = page.height()
+                rest = []
+                for y in [round(n * (high - 800) / min(5, -(-(high - 800) // 700))) for n in range(1, min(5, -(-(high - 800) // 700)) + 1)] if high > 900 else []:
+                    page.scroll(y)
+                    page.wait(0.7)
+                    rest.append(page.shot())
+                    found += [f for f in page.audit() if f not in found]
+                if (dead := page.press_all()) and not self._stop.is_set():
+                    found.append("Nothing happens when these are pressed, or there is an error: " + ", ".join(dead[:8]))
+                    page.open(target.as_uri())
+                page.size(390, 844)
+                page.scroll(0)
+                page.wait(0.7)
+                phone = [page.shot()]
+                small = [f for f in page.audit() if f not in found]
+                if page.height() > 900:
+                    page.scroll(min(844, page.height() - 844))
+                    page.wait(0.7)
+                    phone.append(page.shot())
+                errors = page.errors
+            except browser.Gone as error:
+                raise Refused(f"{error} Errors so far: {'; '.join(page.errors) or 'none'}") from error
+            finally:
+                page.close()
+        self.pictures += [sheet([first], 960), sheet([*rest, *phone], 960)]
+        faults = [*(f"Error in the console: {e}" for e in errors[:12]), *found, *(f"On a phone: {s}" for s in small)]
+        self.checked([f for f in faults if "Advice: " not in f])
+        return ("Found by measuring:\n- " + "\n- ".join(faults) if faults else "No errors in the console, and nothing found by measuring.") + (
+            f"\nThe page is {high} px high. Two pictures follow: how it opens on a desktop, then {'further down the page, and ' if rest else ''}on a phone. Look at them like a strict designer. Is every part there, is anything empty, crowded, dull or off the grid?")
+
+    def try_page(self, path: str, steps: str) -> str:
+        """Use a page as the user would, step by step."""
+        target, flags = self._page(path)
+        if not str(steps).strip():
+            raise Refused("Give the steps, one on each line.")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            try:
+                page = browser.Browser(Path(folder), flags, self._stop)
+            except (browser.Gone, OSError) as error:
+                raise Refused(f"The browser did not open: {error}") from error
+            shots: list[bytes] = []
+            try:
+                page.size(1280, 800)
+                page.open(target.as_uri())
+                early = list(page.errors)
+                told, wrong = browser.follow(page, str(steps), lambda name: shots.append(page.shot()))
+                if wrong and not shots:
+                    shots.append(page.shot())
+            except browser.Gone as error:
+                raise Refused(str(error)) from error
+            finally:
+                page.close()
+        if shots:
+            self.pictures.append(sheet(shots[-4:], 960))
+        self.checked([*early, *(t for t in told if "FAILED" in t or "ERROR" in t or ", but nothing on the page changed" in t)], tried=True)
+        return "\n".join([*(f"Error when the page opened: {e}" for e in early), *told, f"{wrong} of {len(told)} steps went wrong." if wrong else "All steps went as they should."]) + ("\nA picture of the page follows." if shots else "")
+
+    def checked(self, faults: list[str], tried: bool = False) -> None:
+        """The work so far has been looked at. What was found stays until the next look."""
+        self.unseen.clear()
+        if tried:
+            self.broken, self.tried = faults, True
+        else:
+            self.faults = faults
+
+    def unready(self) -> str:
+        """Why the work should not be handed over yet, or ''."""
+        pages = [p for p in self.changed if p.endswith((".html", ".htm")) and (self.root / p).is_file()]
+        code = [p for p in self.changed if p.endswith((".py", ".pyw")) and (self.root / p).is_file()]
+        late = [p for p in self.unseen if (self.root / p).is_file()]
+        if pages and any(p.endswith((".html", ".htm", ".css", ".js", ".mjs", ".svg")) for p in late):
+            return f"You changed {', '.join(late[:5])} and have not looked since. Use look_at_page, and look closely."
+        if pages and not self.tried and any(re.search(r"addEventListener|onclick=|onsubmit=|onchange=", self._text(self.root / p)) for p in self.changed if p.endswith((".html", ".js", ".mjs")) and (self.root / p).is_file()):
+            return "Nobody has used the page yet. Go through its main features with try_page as the user would: click each kind of button, fill in the forms, and check with see that the result is there."
+        if pages and (left := self.faults + self.broken):
+            return "The last look still found this:\n- " + "\n- ".join(left[:8]) + "\nFix it and look again. If the measuring is wrong about one, hand over and name it in untested."
+        if code and not pages and any(p.endswith((".py", ".pyw")) for p in late):
+            return f"You changed {', '.join(late[:5])} and have not run it since. Run it or its tests first."
+        return ""

@@ -84,13 +84,13 @@ class Skills:
         scored.sort(key=lambda pair: -pair[0])
         picked = [skill for _, skill in scored[:limit]]
         if self.is_ui(task):
-            for want in ("Premium UI", "Design Critic"):
+            for want in ("Web Craft", "Design Critic"):
                 if not any(s.name == want for s in picked):
                     if extra := next((s for s in self.enabled() if s.name == want), None):
                         picked.append(extra)
         return picked[:3]  # keep the big model's context short
 
-    def brief(self, task: str, budget: int = 1800) -> str:
+    def brief(self, task: str, budget: int = 6500) -> str:
         """The short guidance to drop into Mark's first message: the UI workflow when it fits, then the trimmed relevant skills."""
         picked = self.relevant(task)
         if not picked:
@@ -99,12 +99,13 @@ class Skills:
         if self.is_ui(task):
             parts.append(
                 "This is a UI task, so take design seriously. Workflow: understand the current design, plan the visual direction, "
-                "build it, then RUN and look at the real result (look_at_page for web, run_python for a window), review it with the "
+                "build it, then RUN and look at the real result (look_at_page and try_page for web, run_python for a window), review it with the "
                 "Design Critic skill, fix what is weak, and only then hand over. A global design system is in DESIGN_SYSTEM.md "
                 "(read_skill(\"DESIGN_SYSTEM\")), and read_skill(\"name\") gives any skill in full. Avoid AI-slop: unnecessary gradients, "
                 "too many rounded cards, random glows, pointless animation, uneven spacing, a default component-library look.")
-        room = max(300, (budget - sum(len(p) for p in parts)) // len(picked))
-        for skill in picked:
+        picked.sort(key=lambda s: s.name != "Web Craft")
+        for number, skill in enumerate(picked):
+            room = max(300, (budget - sum(len(p) for p in parts)) if number == 0 and self.is_ui(task) else 900)
             body = skill.body if len(skill.body) <= room else skill.body[:room].rsplit("\n", 1)[0] + f'\n[... read_skill("{skill.name}") for the rest]'
             parts.append(f"Skill — {skill.name} (use when {skill.when}):\n{body}")
         return "\n\n".join(parts)

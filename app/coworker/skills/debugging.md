@@ -13,6 +13,13 @@ Method:
 6. Fix the cause, not the symptom. If an error is swallowed, surface it first.
 7. When done, run the full tests and say honestly what you verified and what you could not.
 
+Hunting for bugs in code that nobody complained about:
+- A bug is an input that a user can really give and an answer that is wrong for them. Run that input first and note what came out. No failing run, no bug.
+- Try real inputs: other word order, capitals, empty, zero, negative, very long, two things at once.
+- What the code refuses on purpose, odd input that nobody gives, and style are not bugs. Do not count them and do not change them.
+- Fix with the fewest lines. Add no second copy of a function, and never return a made-up value to hide a crash.
+- In the end report only what you proved, each as: input, what came out before, what comes out now. Three real ones are worth more than nine guesses.
+
 Avoid: changing many things at once, silencing errors, claiming a fix without running it, deleting a failing test to make it pass.
 
 Example: a KeyError -> read the traceback's file:line, print the dict's keys right before it, see the key is missing because an earlier step named it differently, fix the name, re-run.

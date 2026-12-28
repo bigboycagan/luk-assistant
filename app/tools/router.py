@@ -1,7 +1,7 @@
 """Plain commands go straight to a tool. Only unusual wording needs Qwen."""
 import re
 
-from app.tools import web
+from app.tools import rates, sums, web
 from app.tools.files import AUDIO
 from app.tools.screen import KEYS
 from app.tools.media import unnamed
@@ -39,6 +39,7 @@ _FIXED = [(re.compile(p), tool, args) for p, tool, args in (
     (r"(?:cancel|abort|stop) (?:the )?(?:shut ?down|restart)", "run_approved_command", {"command": "cancel shutdown"}),
     (r"shut ?down|(?:shut|turn|switch|power) (?:yourself |luke? )(?:down|off)|go offline|power down|quit|exit|goodbye for (?:now|today)|close yourself", "go_offline", {}),
     (r"(?:open|start|launch|switch to|go to|bring up|show(?: me)?) focus|focus(?: mode)?", "open_focus", {}),
+    (r"(?:come on |just )?(?:surprise|amaze|impress) me(?: again| with something(?: (?:new|cool|nice))?)?|(?:show me|do) something (?:cool|nice|fun|amazing|surprising)|i(?:'m| am) (?:so )?bored", "surprise_me", {}),
     (r"(?:restart|reboot) (?:yourself|luke?)", "restart_luk", {}),
     (r"good morning(?: to you)?(?: again)?|(?:start |run |begin )?(?:the |my )?morning (?:protocol|routine|briefing)", "good_morning", {}),
     (r"(?:(?:start|activate|enter|enable|switch to|turn on|go into) )?(?:the )?workshop(?: mode)?(?: on)?|watch my (?:code|programs?|back)", "workshop", {"state": "on"}),
@@ -100,6 +101,10 @@ def route(text: str, box: Toolbox) -> tuple[str, dict] | None:
 
     if name := box.favourites.spoken(said):
         return "open_favourite", {"name": name}
+    if found := _known(said):
+        return found
+    if re.search(r"(?:, (?:and )?(?:then )?|\b(?:and )?then |\band )(?:tell|show|open|play|turn|mute|pause|close|set|give|check|what)\b", low) and re.match(r"(?:remind|set|start|wake|play|add|note)\b", low):
+        return None  # a reminder or a song, and one more thing: for Qwen
     if found := _life(said, box) or _outside(said):
         return found
     if re.search(r"\b(and|then)\b.*\b(open|play|search|find|set|start|launch)\b", low):
@@ -108,6 +113,22 @@ def route(text: str, box: Toolbox) -> tuple[str, dict] | None:
         if pattern.fullmatch(low):
             return tool, dict(arguments) if arguments is not None else {"direction": "up" if "up" in low else "down"}
     return _wish(said) or _hands(said) or _program(said) or _reading(low) or _volume(low) or _play(said, box) or _search(said, box) or _find(said) or _open(said, box)
+
+
+def _known(said: str):
+    """What can be worked out or looked up, so that nobody has to guess."""
+    if sums.result(said) is not None:
+        return "work_out", {"sum": said}
+    if re.fullmatch(r"(?:do you (?:know|remember) )?(?:what(?:'s| is) )?my name(?: is)?|who am i", said.lower().strip(" .?!")):
+        return "tell_name", {}
+    if m := re.fullmatch(r"(?:(?:in (?:chrome|edge|the browser),? )?open (?:up )?a new tab,? and (?:then )?(?:go to|open) (.+))", said, re.I):
+        if address := web.site(m[1]):
+            return "open_website", {"url": m[1]}
+    if money := rates.asked(said):
+        return "exchange_rate", money
+    if re.fullmatch(r"(?:look at (?:my |the )?screen|(?:can you |do you )?(?:see|read|describe) (?:my |the )?screen|what(?:'s| is| do you see) on (?:my |the )?screen|what am i looking at)(?:[, ]+(?:and )?(?:briefly )?(?:tell me|briefly).*)?", said.lower().strip(" .?!")):
+        return "look_at_screen", {"question": said}
+    return None
 
 
 def _life(said: str, box: Toolbox):
@@ -202,7 +223,7 @@ _BIG = r"(?:the |your |our |my )?(?:co-?worker|big model|large model|bigger mode
 def _program(said: str):
     if m := re.fullmatch(rf"(?:have|let|ask|get|tell) {_BIG} (?:to )?(.+)|(?:use|with|start) {_BIG}(?: to| and|,|:) (.+)|(.+?),? (?:with|using) {_BIG}", said, re.I):
         return "coworker", {"task": next(g for g in m.groups() if g)}
-    if re.fullmatch(rf"(?:bring back|continue with|go on with|wake|call) {_BIG}|continue (?:the|our|my) (?:last )?(?:software )?project with {_BIG}", said, re.I):
+    if re.fullmatch(rf"(?:bring back|continue with|go on with|wake|call|open|launch|switch to|go to) {_BIG}|continue (?:the|our|my) (?:last )?(?:software )?project with {_BIG}", said, re.I):
         return "coworker_resume", {}
     if re.fullmatch(rf"(?:stop|end|dismiss|close|finish with|send away) {_BIG}|send {_BIG} away|(?:switch|go|change) back to (?:the )?(?:small|9 ?b) ?(?:model)?", said, re.I):
         return "coworker_end", {}
@@ -234,6 +255,8 @@ def _volume(low: str):
 
 
 def _play(said: str, box: Toolbox):
+    if re.search(r",? but (?:not|a bit|keep|very|quiet|soft)|\band (?:keep|make|set|turn)\b", said, re.I):
+        return None  # a wish about how it should sound is for Qwen
     # Whisper can lose the first word: "Gidecek Yerim mi Var from Spotify"
     if (n := re.fullmatch(r"(.+?),? (?:from|on) spotify", said, re.I)) and not re.match(r"(?:play|search|open|look|find|what|who|is|pause|stop|how|why|can)\b", said, re.I):
         return "play_online", {"song": n[1], "service": "spotify"}

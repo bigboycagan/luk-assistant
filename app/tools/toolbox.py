@@ -14,7 +14,7 @@ from app.memory.memory import Memory
 from app.memory.store import Store
 from app.security.outside import asked_for, shown
 from app.security.permissions import PermissionGate
-from app.tools import system
+from app.tools import rates, sums, system
 from app.tools.apps import Apps
 from app.tools.base import Tool, ToolError
 from app.tools.briefs import Researcher
@@ -28,6 +28,7 @@ from app.tools.music import Music, is_any
 from app.tools.reminders import Reminders
 from app.tools.research import research_topic
 from app.tools.screen import KEYS, Screen
+from app.tools.surprise import Surprise
 from app.tools.weather import Weather
 from app.tools.web import Web
 from app.tools.workshop import Workshop
@@ -44,10 +45,11 @@ _HINTS = [(re.compile(words, re.I), names) for words, names in (
     (r"program|script|code|game|app|website|web page|calculator|bug|error|write|python|html|check|wrong", {
         "check_this", "write_program", "change_program", "run_program", "fix_program"}),
     (r"remind|timer|alarm|remember|forget|memory|know about me|mode|briefing|status|schedule|appointment|task|to-do|list|talk", {
-        "set_reminder", "list_reminders", "cancel_reminder", "remember", "recall", "recall_talks", "forget", "add_task", "finish_task", "list_tasks", "start_mode", "briefing"}),
+        "set_reminder", "list_reminders", "cancel_reminder", "remember", "tell_name", "recall", "recall_talks", "forget", "add_task", "finish_task", "list_tasks", "start_mode", "briefing"}),
     (r"gpu|graphics|cpu|processor|ram|memory|temperature|hot|battery|disk|process|slow|lock|restart|reboot|shut|dns|internet|system|computer|pc|free", {
         "get_system_stats", "get_gpu_stats", "get_running_processes", "run_approved_command", "free_gpu"}),
     (r"music|song|play|sound", {"play_music", "stop_music", "search_in_browser"}),
+    (r"\d|sum|calculat|percent|dollar|euro|pound|lira|rate", {"work_out", "exchange_rate"}),
     (r"voice|listen", {"learn_my_voice", "listen_to"}),
     (r"research|notes|found", {"tell_research", "open_research", "cancel_research"}),
     (r"workshop|watch", {"workshop"}),
@@ -57,7 +59,7 @@ _HINTS = [(re.compile(words, re.I), names) for words, names in (
 
 # What LUK may do without a word to the user even after it has read text of others: it only looks, plays or searches
 _FREE = {"search_web", "search_in_browser", "find_file", "get_system_stats", "get_gpu_stats", "get_running_processes", "get_time", "change_volume", "play_music", "play_online",
-         "control_media", "stop_music", "look_at_screen", "scroll", "arrange", "check_this", "list_reminders", "list_tasks", "list_modes", "recall", "recall_talks", "briefing", "get_weather",
+         "control_media", "stop_music", "look_at_screen", "scroll", "arrange", "check_this", "list_reminders", "list_tasks", "list_modes", "tell_name", "recall", "recall_talks", "briefing", "get_weather", "work_out", "exchange_rate",
          "tell_research", "research_and_brief", "research_topic", "cancel_research", "point_at", "show_text", "clear_screen", "click"}  # click has its own question for anything that matters
 OUTSIDE = {"look_at_screen", "check_this", "tell_research", "find_file", "get_running_processes"}  # their answers hold text of others
 
@@ -80,6 +82,7 @@ class Toolbox:
         self._job = Store("job", "")  # the program being written, so that it is not forgotten if LUK stops
         self._entrance: dict = {}  # the entrance song of the moment
         self._last_song = Store("last_song", "")
+        self.surprise = Surprise(lambda: self.weather._home.value, lambda: self.media.play_liked() if self.media.has_spotify() else self.media.play_online("some music", self.media.usual))
         self.reminders = Reminders(lambda line: self.announce(line))
         self.apps, self.files = Apps(), Files(settings.search_folders)
         self.web = Web(self.apps.browsers, settings.search_url)
@@ -107,9 +110,9 @@ class Toolbox:
                  {"url": _text("Site name or address, such as youtube.com")}, step=True),
             Tool("open_favourite", "Open one of the user's own shortcuts, such as a series they watch.", self.favourites.open, {"name": _text("Its name")}, quiet=True),
             Tool("search_web", "Search the web for information in the default browser.", self.web.search_web,
-                 {"query": _text("What to search for")}),
+                 {"query": _text("What to search for")}, step=True),
             Tool("search_in_browser", "Search the web in a browser that the user named, or search YouTube.",
-                 self.web.search_in_browser, {"query": _text("What to search for"), "browser": _text("Which one", enum=browsers)}),
+                 self.web.search_in_browser, {"query": _text("What to search for"), "browser": _text("Which one", enum=browsers)}, step=True),
             Tool("find_file", "Find one of the user's files, folders or projects on this computer.", self._find_file,
                  {"filename": _text("Name or part of it")}),
             Tool("open_file", "Open a file or folder. Use 'it' for the one that was just found.", self.files.open_file,
@@ -157,11 +160,12 @@ class Toolbox:
             Tool("run_program", "Run the program that was written last.", self.coder.run_program, confirm=self.coder.run_question),
             Tool("fix_program", "Repair the last program after an error.", self.coder.fix_program, notice="I'll see what went wrong, and let you know.", background=True),
             Tool("set_reminder", "Set a reminder or a timer.", self.reminders.add,
-                 {"request": _text("The time and what for, such as: in 20 minutes to check the oven; or: timer for 5 minutes")}),
+                 {"request": _text("The time and what for, with the time exactly as the user said it, such as: in 20 minutes to check the oven; or: at nine to call Ali; or: timer for 5 minutes")}),
             Tool("list_reminders", "Tell the user's reminders and timers.", self.reminders.tell),
             Tool("cancel_reminder", "Cancel a reminder or timer.", self.reminders.cancel, {"which": _text("Its subject, 'timer' or 'all'")}),
             Tool("remember", "Keep a fact about the user, only when they ask you to remember it or tell you their name.", self.memory.remember,
                  {"fact": _text("The fact in the user's own words")}),
+            Tool("tell_name", "Tell the user their own name.", self.memory.tell_name),
             Tool("recall", "Tell what the user asked you to remember.", self.memory.recall),
             Tool("recall_talks", "Tell what you and the user talked about before.", self.memory.recall_talks, {"when": _text("Which day", enum=["today", "yesterday", "last"])}),
             Tool("add_task", "Note something the user still has to do.", self.memory.add_task, {"task": _text("What has to be done")}),
@@ -179,8 +183,12 @@ class Toolbox:
             Tool("tell_research", "Tell the result of the last research again.", self._tell_research),
             Tool("open_research", "Open the notes of the last research.", self._open_research),
             Tool("cancel_research", "Stop the research that is going on.", self.research.cancel),
+            Tool("work_out", "Work out a sum exactly. Use it for every sum.", sums.answer, {"sum": _text("Digits and signs only, such as 17*23+5")}),
+            Tool("exchange_rate", "Tell what an amount of one currency is worth in another today.", rates.tell,
+                 {"amount": _text("The number, or 1"), "of": _text("Three letters, such as USD"), "into": _text("Three letters, such as TRY")}),
             Tool("get_weather", "Tell the weather.", self.weather.tell, {"city": _text("Name of the city, or home"), "day": _text("Which day", enum=["today", "tomorrow"])}),
             Tool("live_in", "Note the city the user lives in.", self.weather.live_in, {"city": _text("Name of the city")}),
+            Tool("surprise_me", "Do something small and nice of your own choice, when the user says surprise me.", self._surprise_me, quiet=False),
             Tool("good_morning", "The morning protocol: song, weather, reminders and tasks.", self._good_morning),
             Tool("workshop", "Workshop mode watches the user's programs for errors.", lambda state: self.workshop.stop() if state == "off" else self.workshop.start(),
                  {"state": _text("On or off", enum=["on", "off"])}),
@@ -398,13 +406,21 @@ class Toolbox:
         names = _USUAL.union(*(extra for words, extra in _HINTS if words.search(request)))
         return [t.schema() for t in self.tools.values() if t.name in names]
 
+    def _own_idea(self, name: str) -> bool:
+        """An installed app that no text from outside has named: "hesap makinesi" became "Calculator", and nobody put that into the model's head."""
+        read = getattr(self, "outside", "")
+        if not isinstance(read, str) or re.search(r"cmd|command|komut|shell|terminal|registry|regedit|kayıt|python|settings|ayarlar|control panel|denetim", name, re.I):
+            return False  # LUK knows only that there was such text, and these can do harm by themselves
+        read = read.lower()
+        return bool(read and self.apps.find(name)) and not any(len(w) > 2 and w in read for w in re.findall(r"\w+", name.lower()))
+
     def _unasked(self, tool: Tool, arguments: dict, said: str) -> str | None:
         """The question for a step that the model wants, but that the user's own words do not contain."""
         what = shown(" ".join(arguments.values()).replace("\n", " "))[:300]
         if tool.name == "press_key":  # letters come in only by typing and pasting, and typing is looked at itself
             fine = arguments.get("key", "").lower() not in ("paste", "cut", "save") or asked_for(what, said)
         else:
-            fine = tool.name in _FREE or asked_for(what, said)
+            fine = tool.name in _FREE or asked_for(what, said) or tool.name == "open_app" and self._own_idea(what)
         if fine:
             return None
         log.info("not in the user's words, so asking before %s", tool.name)

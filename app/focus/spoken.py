@@ -78,6 +78,10 @@ def _low(text: str) -> str:
     return text.lower()
 
 
+def plainly(text: str) -> str:
+    return _low(clean(text))
+
+
 def meant(text: str) -> str:
     """"end" if Focus may stop listening, "stop" to stop what it does, "again" for the last thing once more, or ''."""
     said = _low(clean(text))

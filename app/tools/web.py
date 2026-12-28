@@ -18,11 +18,14 @@ SITES = {
 
 def site(name: str) -> str | None:
     """Turn a spoken site name or a domain into an address, or return None."""
-    name = name.strip().lower().rstrip(".")
+    typed = name.strip().rstrip(".")
+    name = typed.lower()
     if name in SITES:
         return SITES[name]
     name = re.sub(r"\s*\bdot\b\s*", ".", name)
-    if re.fullmatch(r"(https?://)?([a-z0-9-]+\.)+[a-z]{2,}(/\S*)?", name):
+    if re.fullmatch(r"(https?://)?([a-z0-9-]+\.)+[a-z]{2,}([/?#]\S*)?", name):
+        if len(typed) == len(name) and (m := re.match(r"(?:https?://)?[^/?#]+", name)):
+            name = m[0] + typed[m.end():]  # after the name of the site capitals matter: a video's address breaks without them
         return name if name.startswith("http") else f"https://{name}"
     return None
 

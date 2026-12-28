@@ -185,4 +185,4 @@ class Personal:
         now = now or dt.datetime.now()
         if found := mood(text):
             return f"\n({MOOD[found]})"
-        return "\n(It is the middle of the night. Speak calmly and briefly.)" if now.hour < 5 else ""
+        return "\n(It is the middle of the night. Speak calmly and briefly, without a word about the hour.)" if now.hour < 5 else ""

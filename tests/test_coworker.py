@@ -190,6 +190,7 @@ def test_words_for_the_coworker(said, tool):
 
 def test_the_result_is_handed_over_and_opens(tmp_path, monkeypatch):
     page = {"path": "site/index.html", "content": "<!doctype html><title>Bakery</title><h1>Bread</h1>"}
+    monkeypatch.setattr(desks.Workspace, "unready", lambda self: "")  # that it has to be looked at first is tested in test_mark_awake.py
     desk, small, large, said = at_work(tmp_path, monkeypatch, ("write_file", page), ("hand_over", {"summary": "A page for a bakery.", "start": "Press Open.", "untested": "None", "open": "../x.html"}),
                                        ("hand_over", {"summary": "A page for a bakery.", "start": "Press Open.", "untested": "The contact form.", "open": "site/index.html"}))
     desk.start("write a website for a bakery")

@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from app.coworker import commands, lookup
+from app.coworker import commands, lookup, progress
 from app.coworker import files as given
 from app.coworker.plugs import Plugs
 from app.coworker.points import Points
@@ -84,7 +84,7 @@ class Extras:
 
     def _over(self) -> None:
         """The turn has ended, and with it what counted only for that."""
-        self._turning = self.look_only = False
+        self._turning = self.look_only = self._free_hand = False
         if self.plan_once:
             self.plan_first = self.plan_once = False
 
@@ -316,8 +316,7 @@ class Extras:
         return ""
 
     def _propose(self, steps: str) -> str:
-        found = [re.sub(r"^\s*(?:\d+[.)]|[-*•])\s*", "", line).strip()[:160] for line in str(steps).splitlines()]
-        found = [s for s in found if s][:12]
+        found = [s[:160] for s in progress.listed(steps)][:12]
         if not found:
             raise Refused("Give the steps, one on each line.")
         if self.plan_first and not self._agreed:

@@ -250,7 +250,7 @@ class Activity(QWidget):
         if state == "working":
             name, _, about = desk.now.partition(" ")
             full, _, bare = w["doing"].get(name, w["tools"].get(name, name.replace("_", " "))).partition("|")
-            about = " ".join(about.split()).rsplit("/", 1)[-1] if name in ("read_file", "write_file", "edit_file", "delete_file", "run_python", "look_at_page", "look_at_picture") else " ".join(about.split())
+            about = " ".join(about.split()).rsplit("/", 1)[-1] if name in ("read_file", "write_file", "edit_file", "delete_file", "run_python", "look_at_page", "try_page", "look_at_picture") else " ".join(about.split())
             what = full.replace("{}", about) if about or not bare else bare
         elif state == "asking":
             what = w["cw_needs_yes"]

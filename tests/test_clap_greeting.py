@@ -68,7 +68,7 @@ def test_two_claps_in_the_middle_of_the_day_get_the_song_and_a_few_words():
     calls, said = run(Settings(greeting_song="song.mp3", warnings=False), talked_just_now, 1)
     pools = LINES["en"]
     assert calls == ["song"] and len(said) == 1
-    night = re.match(r"Saat 0[0-5]:", said[0]) or "Sleep is said" in said[0] or "still going" in said[0]  # between 2 and 5 it may remark on the hour instead
+    night = re.search(r"\b0[0-5]:\d\d", said[0]) or "Sleep is said" in said[0] or "still going" in said[0]  # between 2 and 5 it may remark on the hour instead
     assert night or said[0] in pools["clap"] + pools["clap_witty"] + pools["clap_night"] + pools["praise"]
 
 

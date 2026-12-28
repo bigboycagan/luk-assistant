@@ -66,8 +66,8 @@ class Settings:
     coworker_model: str = "coder/qwen4-35b-00001-of-00002.gguf"
     coworker_model_extra: str = "coder/qwen4-35b-00002-of-00002.gguf"  # its n-gram table; empty for a model in one file
     coworker_eyes: str = "coder/mmproj.gguf"  # lets it see pictures; empty for none
-    coworker_context: int = 32768
-    coworker_options: list = field(default_factory=lambda: ["-ngl", "99", "--n-cpu-moe", "32", "-t", "10", "-ub", "1024", "-b", "2048"])
+    coworker_context: int = 49152
+    coworker_options: list = field(default_factory=lambda: ["-ngl", "99", "--moe-cache-fit", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
     projects_folder: str = "~/Documents/LUK Projects"  # new projects go here
     habits: bool = True  # offer what the user usually does at this time
     teasing: bool = True  # now and then a remark about something that really happened
